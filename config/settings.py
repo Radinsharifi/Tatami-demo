@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     'accounts.apps.AccountsConfig',
     'coaches.apps.CoachesConfig',
     'gyms.apps.GymsConfig',
+    'providers.apps.ProvidersConfig',
     'store.apps.StoreConfig',
     'orders.apps.OrdersConfig',
     'club.apps.ClubConfig',

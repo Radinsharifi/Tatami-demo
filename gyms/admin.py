@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django_jalali.admin.filters import JDateFieldListFilter
 
-from .forms import GymWorkingHourFormSet
+from .forms import GymAdminForm, GymWorkingHourFormSet
 from .models import Gym, GymWorkingHour
 from .services import ensure_working_hours
 
@@ -21,6 +21,7 @@ class GymWorkingHourInline(admin.TabularInline):
 class GymAdmin(admin.ModelAdmin):
 	"""«مدیریت باشگاه‌ها»: the PRD's second creation path (admin adds a club)."""
 
+	form = GymAdminForm
 	list_display = ('name', 'phone', 'status', 'owner', 'created_at')
 	list_filter = ('status', ('created_at', JDateFieldListFilter))
 	search_fields = ('name', 'phone', 'address')
@@ -28,8 +29,7 @@ class GymAdmin(admin.ModelAdmin):
 		'name',
 		'phone',
 		'address',
-		'latitude',
-		'longitude',
+		'location',
 		'status',
 		'owner',
 		'created_by',

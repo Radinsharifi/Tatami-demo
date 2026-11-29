@@ -136,11 +136,34 @@
 
   <section id="location" aria-label="موقعیت مکانی">
     <h2>موقعیت</h2>
-    <div class="account-grid">
-      <div class="account-card"><strong>عرض جغرافیایی</strong><span>{{ gym.latitude|persian_digits }}</span></div>
-      <div class="account-card"><strong>طول جغرافیایی</strong><span>{{ gym.longitude|persian_digits }}</span></div>
-    </div>
-    <p class="field-help">نمایش باشگاه روی نقشه در نسخه‌های بعدی اضافه می‌شود.</p>
+    {% if gym.coordinates %}
+      <div class="account-grid">
+        <div class="account-card">
+          <strong>مختصات</strong>
+          <span class="coords" dir="ltr">{{ gym.coordinates }}</span>
+        </div>
+        <div class="account-card">
+          <strong>مسیریابی</strong>
+          <span>
+            <a class="text-link" dir="ltr"
+               href="https://nshn.ir/?lat={{ gym.latitude }}&lng={{ gym.longitude }}"
+               target="_blank" rel="noopener">Neshan &rarr;</a>
+          </span>
+        </div>
+      </div>
+      <div class="map-container">
+        <iframe class="gym-interactive-map"
+                src="https://www.openstreetmap.org/export/embed.html?bbox={{ gym.longitude|add:'-0.005' }}%2C{{ gym.latitude|add:'-0.005' }}%2C{{ gym.longitude|add:'0.005' }}%2C{{ gym.latitude|add:'0.005' }}&layer=mapnik&marker={{ gym.latitude }}%2C{{ gym.longitude }}"
+                width="100%" height="400" style="border:0;" allowfullscreen="" loading="lazy" referrerpolicy="no-referrer-when-downgrade">
+        </iframe>
+      </div>
+      <div class="map-actions">
+        <a class="button button-dark" href="https://nshn.ir/?lat={{ gym.latitude }}&lng={{ gym.longitude }}" target="_blank" rel="noopener">مسیریابی با نشان (اپلیکیشن)</a>
+        <a class="button" href="https://www.openstreetmap.org/?mlat={{ gym.latitude }}&mlon={{ gym.longitude }}#map=17/{{ gym.latitude }}/{{ gym.longitude }}" target="_blank" rel="noopener">نقشه بزرگ (تعاملی)</a>
+      </div>
+    {% else %}
+      <p class="field-help">موقعیت جغرافیایی هنوز ثبت نشده است؛ هنگام ویرایش باشگاه می‌توانی آن را اضافه کنی.</p>
+    {% endif %}
   </section>
 </main>
 {% endblock %}

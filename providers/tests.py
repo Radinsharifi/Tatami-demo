@@ -1,0 +1,360 @@
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+# Test-only import: the template tag renders the assertion's digits the
+# same way the page does.
+from coaches.templatetags.persian import persian_digits
+from accounts.sms import FakeSMSBackend
+
+from .models import Provider, ServiceCategory, ServiceRequest
+from .services import build_message, send_request_notification
+
+
+class OtpOnlyBackend:
+	"""A backend from before `send_text` existed: notification must degrade."""
+
+	def send_otp(self, phone, code):
+		pass
+
+
+def make_user(phone='09120000030'):
+	return get_user_model().objects.create_user(
+		phone=phone,
+		role='student',
+		is_profile_complete=True,
+	)
+
+
+def make_category(slug='sports-medicine', **overrides):
+	defaults = {'name': 'پزشکی ورزشی', 'slug': slug, 'is_active': True}
+	defaults.update(overrides)
+	return ServiceCategory.objects.create(**defaults)
+
+
+def make_provider(category=None, **overrides):
+	defaults = {
+		'name': 'دکتر ورزشی',
+		'phone': '02112345678',
+		'specialty': 'پزشکی ورزشی',
+		'short_description': 'آسیب‌های ورزشی',
+		'is_active': True,
+	}
+	defaults.update(overrides)
+	provider = Provider(**defaults, category=category)
+	# The same `clean()` the admin form runs: phone normalization is a
+	# model rule, so fixtures must go through it too.
+	provider.full_clean()
+	provider.save()
+	return provider
+
+
+class ProviderModelTests(TestCase):
+	def test_phone_is_normalized_like_any_other_contact_number(self):
+		# Persian digits reach the model within the 11-character column,
+		# and `clean()` folds them into the canonical Latin form.
+		provider = make_provider(phone='۰۹۱۲۰۰۰۰۰۰۰')
+
+		self.assertEqual(provider.phone, '09120000000')
+
+	def test_invalid_phone_is_rejected_by_model_clean(self):
+		provider = Provider(name='مرکز', phone='123', specialty='ارتوپد')
+
+		with self.assertRaises(ValidationError):
+			provider.full_clean()
+
+	def test_category_slug_is_required(self):
+		category = ServiceCategory(name='دستهٔ بی‌اسلاگ')
+
+		with self.assertRaises(ValidationError):
+			category.full_clean()
+
+	def test_deleting_a_category_keeps_its_providers(self):
+		category = make_category()
+		provider = make_provider(category=category)
+
+		category.delete()
+
+		provider.refresh_from_db()
+		self.assertIsNone(provider.category)
+
+
+class DirectoryTests(TestCase):
+	def setUp(self):
+		self.category = make_category()
+		self.provider = make_provider(category=self.category)
+
+	def test_directory_renders_and_lists_active_providers(self):
+		response = self.client.get(reverse('providers:directory'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, self.provider.name)
+		self.assertContains(response, self.provider.specialty)
+
+	def test_directory_lists_categories_as_filters(self):
+		response = self.client.get(reverse('providers:directory'))
+
+		self.assertContains(response, self.category.name)
+		self.assertContains(response, f'?category={self.category.slug}')
+
+	def test_inactive_provider_never_appears(self):
+		self.provider.is_active = False
+		self.provider.save()
+
+		response = self.client.get(reverse('providers:directory'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertNotContains(response, self.provider.name)
+		self.assertContains(response, 'هنوز ارائه‌دهندهٔ فعالی ثبت نشده است.')
+
+	def test_category_filter_shows_only_that_category(self):
+		other_category = make_category(slug='nutrition', name='تغذیه')
+		other_provider = make_provider(category=other_category, name='متخصص تغذیه')
+
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'category': self.category.slug},
+		)
+
+		self.assertContains(response, self.provider.name)
+		self.assertNotContains(response, other_provider.name)
+
+	def test_unknown_category_slug_shows_the_empty_state(self):
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'category': 'no-such-category'},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'هنوز ارائه‌دهندهٔ فعالی ثبت نشده است.')
+
+	def test_deactivated_category_is_not_browsable(self):
+		self.category.is_active = False
+		self.category.save()
+
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'category': self.category.slug},
+		)
+
+		self.assertNotContains(response, self.provider.name)
+
+	def test_provider_without_a_category_still_appears(self):
+		orphan = make_provider(name='متخصص بدون دسته', category=None)
+
+		response = self.client.get(reverse('providers:directory'))
+
+		self.assertContains(response, orphan.name)
+
+
+class DetailTests(TestCase):
+	def setUp(self):
+		self.provider = make_provider()
+
+	def test_detail_renders_for_visitors(self):
+		response = self.client.get(reverse('providers:detail', args=[self.provider.pk]))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, self.provider.name)
+		self.assertContains(response, persian_digits(self.provider.phone))
+		self.assertContains(response, 'درخواست ارتباط')
+
+	def test_detail_hides_inactive_providers(self):
+		self.provider.is_active = False
+		self.provider.save()
+
+		response = self.client.get(reverse('providers:detail', args=[self.provider.pk]))
+
+		self.assertEqual(response.status_code, 404)
+
+	def test_guests_see_a_login_link_instead_of_the_form(self):
+		response = self.client.get(reverse('providers:detail', args=[self.provider.pk]))
+
+		self.assertContains(response, 'ابتدا وارد حساب کاربری شوید')
+		self.assertNotContains(response, 'name="phone"')
+
+	def test_signed_in_users_get_the_request_form(self):
+		self.client.force_login(make_user())
+
+		response = self.client.get(reverse('providers:detail', args=[self.provider.pk]))
+
+		self.assertContains(response, 'name="phone"')
+		self.assertContains(response, 'name="message"')
+
+
+@override_settings(SMS_BACKEND='accounts.sms.FakeSMSBackend')
+class RequestFlowTests(TestCase):
+	def setUp(self):
+		FakeSMSBackend.texts.clear()
+		self.provider = make_provider()
+		self.user = make_user()
+		self.url = reverse('providers:request_contact', args=[self.provider.pk])
+
+	def test_guests_are_sent_to_login(self):
+		response = self.client.post(self.url, {'phone': '09120000030'})
+
+		self.assertRedirects(
+			response,
+			f"{reverse('phone_auth:login')}?next={self.url}",
+		)
+		self.assertEqual(ServiceRequest.objects.count(), 0)
+
+	def test_valid_request_is_stored_and_texted_to_the_provider(self):
+		self.client.force_login(self.user)
+
+		response = self.client.post(
+			self.url,
+			{'phone': '۰۹۱۲۰۰۰۰۰۳۰', 'message': ' وقت پنجشنبه را می‌خواهم.'},
+			follow=True,
+		)
+
+		self.assertContains(response, 'درخواست شما ثبت شد')
+		service_request = ServiceRequest.objects.get()
+		self.assertEqual(service_request.provider, self.provider)
+		self.assertEqual(service_request.requester, self.user)
+		self.assertEqual(service_request.phone, '09120000030')
+		self.assertEqual(service_request.status, ServiceRequest.Status.NEW)
+		self.assertTrue(service_request.notified)
+		# The SMS went to the *provider's* number, not the visitor's.
+		self.assertEqual(len(FakeSMSBackend.texts), 1)
+		to_phone, body = FakeSMSBackend.texts[0]
+		self.assertEqual(to_phone, self.provider.phone)
+		self.assertIn('09120000030', body)
+		self.assertIn('وقت پنجشنبه', body)
+
+	def test_invalid_phone_re_renders_with_an_error_and_creates_nothing(self):
+		self.client.force_login(self.user)
+
+		response = self.client.post(self.url, {'phone': '123', 'message': ''})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'شمارهٔ همراه باید با قالب')
+		self.assertEqual(ServiceRequest.objects.count(), 0)
+		self.assertEqual(FakeSMSBackend.texts, [])
+
+	def test_requests_cannot_target_an_inactive_provider(self):
+		self.provider.is_active = False
+		self.provider.save()
+		self.client.force_login(self.user)
+
+		response = self.client.post(self.url, {'phone': '09120000030'})
+
+		self.assertEqual(response.status_code, 404)
+		self.assertEqual(ServiceRequest.objects.count(), 0)
+
+	def test_message_is_optional(self):
+		self.client.force_login(self.user)
+
+		response = self.client.post(self.url, {'phone': '09120000030'}, follow=True)
+
+		self.assertContains(response, 'درخواست شما ثبت شد')
+		self.assertEqual(ServiceRequest.objects.get().message, '')
+
+	def test_pasted_international_format_is_stored_nationally(self):
+		self.client.force_login(self.user)
+
+		self.client.post(self.url, {'phone': '+98912 000 0030'}, follow=True)
+
+		self.assertEqual(ServiceRequest.objects.get().phone, '09120000030')
+
+
+@override_settings(SMS_BACKEND='')
+class MissingGatewayTests(TestCase):
+	"""The deployment has no real SMS key: a request must still be kept."""
+
+	def setUp(self):
+		self.provider = make_provider()
+		self.user = make_user()
+
+	def test_request_is_stored_with_notified_false_and_the_user_is_told(self):
+		self.client.force_login(self.user)
+
+		response = self.client.post(
+			reverse('providers:request_contact', args=[self.provider.pk]),
+			{'phone': '09120000030'},
+			follow=True,
+		)
+
+		self.assertContains(response, 'درخواست شما ثبت شد')
+		service_request = ServiceRequest.objects.get()
+		self.assertFalse(service_request.notified)
+		self.assertEqual(service_request.requester, self.user)
+
+
+@override_settings(SMS_BACKEND='providers.tests.OtpOnlyBackend')
+class NotificationFallbackTests(TestCase):
+	def test_backend_without_send_text_returns_false(self):
+		service_request = ServiceRequest.objects.create(
+			provider=make_provider(),
+			phone='09120000030',
+		)
+
+		self.assertFalse(send_request_notification(service_request))
+		service_request.refresh_from_db()
+		self.assertFalse(service_request.notified)
+
+	def test_message_carries_the_request_details(self):
+		service_request = ServiceRequest.objects.create(
+			provider=make_provider(),
+			phone='09120000030',
+			message='رزرو برای شنبه',
+		)
+
+		body = build_message(service_request)
+
+		self.assertIn('تاتامی پلاس', body)
+		self.assertIn('09120000030', body)
+		self.assertIn('رزرو برای شنبه', body)
+
+
+class AdminTests(TestCase):
+	def setUp(self):
+		self.provider = make_provider()
+		self.staff = get_user_model().objects.create_superuser(
+			phone='09120000099',
+		)
+
+	def test_provider_list_is_reachable_for_the_team(self):
+		self.client.force_login(self.staff)
+
+		response = self.client.get(reverse('admin:providers_provider_changelist'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, self.provider.name)
+
+	def test_deactivating_a_provider_hides_it_from_the_site(self):
+		self.client.force_login(self.staff)
+
+		self.client.post(
+			reverse('admin:providers_provider_change', args=[self.provider.pk]),
+			{
+				'name': self.provider.name,
+				'category': '',
+				'specialty': self.provider.specialty,
+				'short_description': self.provider.short_description,
+				'description': '',
+				'phone': self.provider.phone,
+				'address': '',
+				'website': '',
+				'is_active': '',
+				'_save': 'ذخیره',
+			},
+		)
+
+		self.provider.refresh_from_db()
+		self.assertFalse(self.provider.is_active)
+		# Assert on the link, not the name: the admin's success message
+		# (still in the client's cookie) quotes the provider's name too.
+		self.assertNotContains(
+			self.client.get(reverse('providers:directory')),
+			reverse('providers:detail', args=[self.provider.pk]),
+		)
+
+	def test_requests_cannot_be_created_by_hand_in_admin(self):
+		self.client.force_login(self.staff)
+
+		response = self.client.get(reverse('admin:providers_servicerequest_add'))
+
+		# `has_add_permission` is False, so the add page never opens.
+		self.assertEqual(response.status_code, 403)

@@ -6,6 +6,7 @@ app_name = 'gyms'
 
 urlpatterns = [
 	path('', views.directory, name='directory'),
+	path('<int:gym_id>/map/', views.map_image, name='map_image'),
 	path('<int:gym_id>/', views.detail, name='detail'),
 	path('new/', views.create, name='create'),
 	path('panel/', views.panel, name='panel'),

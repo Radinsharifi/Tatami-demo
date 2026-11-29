@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% load persian %}
+
+{% block title %}خدمات تخصصی | تاتامی پلاس{% endblock %}
+{% block content %}
+<main class="page-main">
+  <p class="eyebrow">سلامتی در کنار تمرین</p>
+  <h1 class="page-title">خدمات تخصصی</h1>
+  <p class="page-copy">
+    فهرست پزشکان، متخصصان و مراکز تخصصی مرتبط با ورزش. برای هماهنگی یا رزرو،
+    از صفحهٔ هر ارائه‌دهنده درخواست ارتباط ثبت کنید تا تاتامی پلاس پیامک شما را به او برساند.
+  </p>
+
+  {% if categories %}
+    <nav class="panel-links" aria-label="دسته‌بندی‌های خدمت">
+      <a class="text-link" href="{% url 'providers:directory' %}">همه</a>
+      {% for category in categories %}
+        <a class="text-link"
+           href="{% url 'providers:directory' %}?category={{ category.slug|urlencode }}"
+           {% if category.slug == active_category %}aria-current="page"{% endif %}>{{ category.name }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+
+  {% if providers %}
+    <section class="account-grid" aria-label="ارائه‌دهندگان فعال">
+      {% for provider in providers %}
+        <a class="account-card" href="{% url 'providers:detail' provider.pk %}">
+          {% if provider.logo %}
+            <img class="join-avatar" src="{{ provider.logo.url }}" alt="{{ provider.name }}">
+          {% endif %}
+          <strong>{{ provider.name }}</strong>
+          <span>{{ provider.specialty }}{% if provider.category %} · {{ provider.category.name }}{% endif %}</span>
+          {% if provider.short_description %}<span>{{ provider.short_description }}</span>{% endif %}
+          <span>تماس: {{ provider.phone|persian_digits }}</span>
+        </a>
+      {% endfor %}
+    </section>
+  {% else %}
+    <section class="empty-state" aria-live="polite">
+      <span class="empty-index">فهرست خدمات تخصصی</span>
+      <h2>ارائه‌دهندگان فعال اینجا نمایش داده می‌شوند</h2>
+      <p>هنوز ارائه‌دهندهٔ فعالی ثبت نشده است.</p>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

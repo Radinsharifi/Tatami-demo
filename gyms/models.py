@@ -26,16 +26,23 @@ class Gym(models.Model):
 	name = models.CharField('نام باشگاه', max_length=150)
 	phone = models.CharField('تلفن باشگاه', max_length=11)
 	address = models.TextField('نشانی')
+	# 14 decimal places: Neshan returns full double precision (e.g.
+	# 35.68454828336553) and it must survive the round-trip untouched.
+	# Both are optional — a club can be created before its pin is dropped.
 	latitude = models.DecimalField(
 		'عرض جغرافیایی',
-		max_digits=9,
-		decimal_places=6,
+		max_digits=17,
+		decimal_places=14,
+		null=True,
+		blank=True,
 		validators=[MinValueValidator(-90), MaxValueValidator(90)],
 	)
 	longitude = models.DecimalField(
 		'طول جغرافیایی',
-		max_digits=9,
-		decimal_places=6,
+		max_digits=17,
+		decimal_places=14,
+		null=True,
+		blank=True,
 		validators=[MinValueValidator(-180), MaxValueValidator(180)],
 	)
 	owner = models.ForeignKey(
@@ -80,6 +87,20 @@ class Gym(models.Model):
 			self.phone = normalize_gym_phone(self.phone)
 		except ValueError as exc:
 			raise ValidationError({'phone': str(exc)}) from exc
+
+	@property
+	def coordinates(self):
+		"""`«lat, lng»` in English digits with the padding stripped.
+
+		Neshan hands back full double precision (`35.68454828336553`);
+		SQLite/Decimal round-trips pad it to the column's 14 places
+		(`35.72190000000000`), which is noise on screen and in map links.
+		`normalize()` drops those trailing zeros. Empty string when the
+		club's location was never set (it is optional).
+		"""
+		if self.latitude is None or self.longitude is None:
+			return ''
+		return f'{self.latitude.normalize():f}, {self.longitude.normalize():f}'
 
 	def __str__(self):
 		return self.name

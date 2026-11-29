@@ -1,17 +1,20 @@
-"""Server-side client for Neshan's geocoding services (PRD item 6, API only).
+"""Server-side client for Neshan's map services (PRD item 6, API only).
 
-Two calls, both `GET` with the Service Key in the `Api-Key` header — the key
-lives only in `.env`/settings and never reaches the browser (the PRD's Web Key
-for front-end maps is a separate, domain-restricted key, not used here):
+Calls, all `GET`:
 
-- address → coordinates:  /v6/geocoding?address=...
-- coordinates → address:  /v5/reverse?lat=...&lng=...
+- address → coordinates:  /v6/geocoding?address=...   (Service Key in the
+  `Api-Key` header)
+- coordinates → address:  /v5/reverse?lat=...&lng=...  (same header)
+- rendered map image:     /v5/static?key=...&latitude=...  — this one's
+  contract puts the key in the query string, so the URL must never reach
+  the browser: views proxy the bytes through a Django route instead of
+  linking here.
 
 Endpoint versions were taken from Neshan's latest docs (they bump the path
 version when the contract changes — the old2020 client used /v2/reverse), so
-re-check `platform.neshan.org/docs/api/search-category/` if calls start
-404ing. Nothing in this module writes to the database; callers decide what to
-do with the result.
+re-check `platform.neshan.org/docs/api/` if calls start 404ing. Nothing in
+this module writes to the database; callers decide what to do with the
+result.
 """
 import json
 from decimal import Decimal, InvalidOperation
@@ -24,11 +27,12 @@ from django.conf import settings
 BASE_URL = 'https://api.neshan.org'
 GEOCODING_PATH = '/v6/geocoding'
 REVERSE_PATH = '/v5/reverse'
+STATIC_PATH = '/v5/static'
 REQUEST_TIMEOUT = 10
 
-# The Gym model stores coordinates as Decimal(9, 6); Neshan returns full
-# float precision, so quantize on the way out to fit the column.
-COORD_PRECISION = Decimal('0.000001')
+# The Gym model stores coordinates as Decimal(…, 14); Neshan returns full
+# double precision, so keep everything that fits the column.
+COORD_PRECISION = Decimal('0.00000000000001')
 
 
 class GeocodingError(Exception):
@@ -62,6 +66,44 @@ def reverse_geocode(lat, lng):
 	`state`, `neighbourhood`, traffic-zone flags, …). Raises `GeocodingError`
 	like `geocode`."""
 	return _get_json(REVERSE_PATH, {'lat': lat, 'lng': lng})
+
+
+def fetch_static_map(lat, lng, *, zoom=16, width=640, height=400, marker='red'):
+	"""Coordinates → Neshan's rendered map image as `(bytes, content_type)`.
+
+	Unlike the JSON endpoints the key travels as a `key=` query parameter
+	(that is this service's contract), so the request URL is sensitive:
+	calling views must proxy these bytes from our own route and never
+	expose the upstream link. Raises `GeocodingError` like the others.
+	"""
+	if not settings.NESHAN_API_KEY:
+		raise GeocodingError(
+			'کلید سرویس نشان (NESHAN_API_KEY) پیکربندی نشده است.'
+		)
+
+	params = urlencode({
+		'key': settings.NESHAN_API_KEY,
+		'zoom': zoom,
+		'latitude': lat,
+		'longitude': lng,
+		'width': width,
+		'height': height,
+		'style': 'light',
+		'marker': marker,
+	})
+	request = Request(f'{BASE_URL}{STATIC_PATH}?{params}')
+	try:
+		response = urlopen(request, timeout=REQUEST_TIMEOUT)
+		body = response.read()
+	except HTTPError as exc:
+		raise GeocodingError(_describe_error(exc)) from exc
+	except (URLError, TimeoutError, OSError) as exc:
+		raise GeocodingError(f'دسترسی به سرویس نشان ممکن نشد: {exc}') from exc
+
+	content_type = response.headers.get_content_type()
+	if not str(content_type).startswith('image/'):
+		raise GeocodingError('پاسخ سرویس نقشه استاتیک تصویر نبود.')
+	return body, content_type
 
 
 def _get_json(path, params):

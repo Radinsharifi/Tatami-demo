@@ -1,7 +1,10 @@
+import logging
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -9,8 +12,15 @@ from accounts.models import User
 
 from .access import gym_or_redirect
 from .forms import GymCoachPlaceholderForm, GymForm, LinkCoachForm
+from .geocoding import GeocodingError, fetch_static_map
 from .models import Gym
 from .services import create_gym
+
+logger = logging.getLogger(__name__)
+
+# A pin's tile never changes, so one upstream fetch can serve every page
+# view of that club (locmem per process; a shared cache scales this too).
+MAP_CACHE_TIMEOUT = 30 * 24 * 60 * 60
 
 
 def _panel_context(gym, *, placeholder_form=None, link_form=None):
@@ -54,6 +64,41 @@ def detail(request, gym_id):
 		'placeholders': gym.coach_placeholders.all(),
 		'student_count': gym.student_links.count(),
 	})
+
+
+def map_image(request, gym_id):
+	"""Neshan's static map for one club, served from our own URL.
+
+	Public exactly like `detail` (active clubs only), plus the signed-in
+	owner/staff for a `pending` club so the panel can show it too. The
+	browser only ever sees `/gyms/<id>/map/` — the upstream URL carries
+	the Service Key and stays on the server. Failures answer 503 and are
+	never cached, so the template's `onerror` can drop the figure and a
+	later view retries.
+	"""
+	gym = get_object_or_404(Gym, pk=gym_id)
+	user = request.user
+	if gym.status != Gym.Status.ACTIVE and not (user.is_staff or user == gym.owner):
+		raise Http404
+	if gym.latitude is None or gym.longitude is None:
+		raise Http404
+
+	cache_key = f'gyms:map:{gym.pk}:{gym.latitude}:{gym.longitude}'
+	tile = cache.get(cache_key)
+	if tile is None:
+		try:
+			tile = fetch_static_map(gym.latitude, gym.longitude)
+		except GeocodingError as exc:
+			# Say why on the console — a bare "Service Unavailable" made
+			# a missing key and a Neshan refusal look identical.
+			logger.warning('Neshan static map failed for gym %s: %s', gym_id, exc)
+			return HttpResponse(status=503)
+		cache.set(cache_key, tile, MAP_CACHE_TIMEOUT)
+
+	body, content_type = tile
+	response = HttpResponse(body, content_type=content_type)
+	response['Cache-Control'] = 'public, max-age=86400'
+	return response
 
 
 @login_required

@@ -1,3 +1,6 @@
+import re
+from decimal import Decimal, InvalidOperation
+
 from django import forms
 from django.forms import BaseInlineFormSet
 
@@ -5,27 +8,90 @@ from accounts.phone import normalize_gym_phone
 
 from .models import Gym, GymCoachPlaceholder
 
+# Coordinates are English digits end to end (Neshan's format); the parser
+# only has to see through the separators people paste around them — comma,
+# space, semicolon, parentheses. No quantizing here: precision is the model
+# column's job (and SQLite/PostgreSQL round it on their own terms).
+_LOCATION_NUMBER = re.compile(r'[-+]?\d+(?:\.\d+)?')
+
+
+def parse_location(text):
+	"""One pasted «lat, lng» pair → validated `(lat, lng)` Decimals."""
+	numbers = _LOCATION_NUMBER.findall(text or '')
+	if len(numbers) != 2:
+		raise forms.ValidationError(
+			'عرض و طول جغرافیایی را با ویرگول از هم جدا کنید، '
+			'مثلاً 35.68454828336553,51.36343921954622'
+		)
+	try:
+		lat = Decimal(numbers[0])
+		lng = Decimal(numbers[1])
+	except InvalidOperation as exc:
+		raise forms.ValidationError('مختصات جغرافیایی نامعتبر است.') from exc
+	if not -90 <= lat <= 90:
+		raise forms.ValidationError('عرض جغرافیایی باید بین ۹۰- تا ۹۰+ باشد.')
+	if not -180 <= lng <= 180:
+		raise forms.ValidationError('طول جغرافیایی باید بین ۱۸۰- تا ۱۸۰+ باشد.')
+	return lat, lng
+
 
 class GymForm(forms.ModelForm):
 	"""The shared club-creation form: used by the owner flow and the admin.
 
-	Subordinates (coaches/students) are deliberately absent: empty lists
-	must never block creation.
+	One paste-box `location` replaces the old latitude/longitude pair: no
+	one types coordinates by hand, everyone copies «lat,lng» from a map.
+	Geolocation is optional, so an empty box never blocks creation.
+	Subordinates (coaches/students) are deliberately absent for the same
+	reason: empty lists must never block creation.
 	"""
+
+	location = forms.CharField(
+		label='موقعیت جغرافیایی',
+		required=False,
+		help_text='عرض و طول را از نقشه کپی کنید و جای‌گذاری کنید، مثلاً '
+			'35.68454828336553,51.36343921954622 — اختیاری است.',
+		widget=forms.TextInput(attrs={
+			'placeholder': '35.68454828336553,51.36343921954622',
+			'dir': 'ltr',
+		}),
+	)
 
 	class Meta:
 		model = Gym
-		fields = ('name', 'phone', 'address', 'latitude', 'longitude')
+		fields = ('name', 'phone', 'address', 'location')
 		widgets = {
 			'name': forms.TextInput(attrs={'placeholder': 'مثلاً باشگاه آزادی'}),
 			'address': forms.Textarea(attrs={'rows': 3, 'placeholder': 'نشانی کامل باشگاه'}),
-			'latitude': forms.NumberInput(attrs={'step': 'any', 'placeholder': 'مثلاً 35.721900'}),
-			'longitude': forms.NumberInput(attrs={'step': 'any', 'placeholder': 'مثلاً 51.389000'}),
 		}
+
+	def clean_location(self):
+		"""Split the paste-box onto the two model columns.
+
+		`latitude`/`longitude` are not form fields, so ModelForm skips them
+		during `_post_clean`; assigning them on `self.instance` here is what
+		puts them on the row.
+		"""
+		raw = (self.cleaned_data.get('location') or '').strip()
+		if not raw:
+			self.instance.latitude = None
+			self.instance.longitude = None
+			return ''
+		lat, lng = parse_location(raw)
+		self.instance.latitude = lat
+		self.instance.longitude = lng
+		return raw
 
 	# Phone normalization/validation is `Gym.clean()`'s job so the admin's
 	# generated form behaves identically; a field-level `clean_phone` here
 	# would only duplicate the error message.
+
+
+class GymAdminForm(GymForm):
+	"""Admin variant: the same single location box plus the fields only the
+	team sets (status, owner)."""
+
+	class Meta(GymForm.Meta):
+		fields = ('name', 'phone', 'address', 'location', 'status', 'owner')
 
 
 class GymCoachPlaceholderForm(forms.ModelForm):
