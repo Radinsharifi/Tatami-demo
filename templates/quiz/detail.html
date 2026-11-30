@@ -1,0 +1,83 @@
+{% extends 'base.html' %}
+{% load persian %}
+
+{% block title %}{{ quiz.title }} | آزمون تاتامی پلاس{% endblock %}
+{% block content %}
+<main class="page-main">
+  <p class="eyebrow">آزمون</p>
+  <h1 class="page-title">{{ quiz.title }}</h1>
+  <p class="page-copy">
+    {% if quiz.category %}{{ quiz.category.name }} · {% endif %}
+    نمرهٔ قبولی {{ quiz.pass_score|persian_digits }}٪
+  </p>
+
+  {% if quiz.description %}
+    <section class="coach-bio" aria-label="توضیحات">
+      <p>{{ quiz.description|linebreaksbr }}</p>
+    </section>
+  {% endif %}
+
+  <section class="account-grid" aria-label="تنظیمات آزمون">
+    <div class="account-card">
+      <strong>تعداد سوال</strong>
+      <span>{{ presented_count|persian_digits }} سوال</span>
+    </div>
+    <div class="account-card">
+      <strong>مدت آزمون</strong>
+      <span>
+        {% if quiz.time_limit_minutes %}
+          {{ quiz.time_limit_minutes|persian_digits }} دقیقه
+        {% else %}
+          بدون محدودیت زمانی
+        {% endif %}
+      </span>
+    </div>
+    <div class="account-card">
+      <strong>نمرهٔ قبولی</strong>
+      <span>{{ quiz.pass_score|persian_digits }}٪</span>
+    </div>
+    <div class="account-card">
+      <strong>نمایش پاسخ‌ها</strong>
+      <span>
+        {% if quiz.show_correct_answers %}
+          پس از پایان نمایش داده می‌شود
+        {% else %}
+          نمایش داده نمی‌شود
+        {% endif %}
+      </span>
+    </div>
+  </section>
+
+  <section id="start" aria-label="شروع آزمون">
+    <h2>شروع آزمون</h2>
+    {% if user.is_authenticated %}
+      {% if attempt %}
+        <p class="field-help">
+          آزمون شما نیمه‌کاره مانده است؛ ادامه بدهید تا همان تلاش تمام شود.
+          {% if quiz.time_limit_minutes %}مهلت همان تلاش از لحظهٔ شروع می‌گذرد.{% endif %}
+        </p>
+        <a class="button button-dark" href="{% url 'quiz:take' quiz.slug %}">ادامهٔ آزمون</a>
+      {% else %}
+        <p class="field-help">
+          جواب‌ها در پایان ثبت می‌شود و نتیجه را همان‌جا می‌بینید.
+          {% if quiz.time_limit_minutes %}پس از شروع {{ quiz.time_limit_minutes|persian_digits }} دقیقه وقت دارید.{% endif %}
+        </p>
+        <form method="post" action="{% url 'quiz:start' quiz.slug %}">
+          {% csrf_token %}
+          <button class="button button-dark" type="submit">شروع آزمون</button>
+        </form>
+      {% endif %}
+      <p class="account-login"><a href="{% url 'quiz:history' %}">سوابق آزمون‌های من</a></p>
+    {% else %}
+      <p class="field-help">
+        برای شروع آزمون و ثبت نتیجه ابتدا وارد حساب کاربری شوید.
+      </p>
+      <p class="account-login">
+        <a href="{% url 'phone_auth:login' %}?next={% url 'quiz:detail' quiz.slug %}">ورود به حساب کاربری</a>
+      </p>
+    {% endif %}
+  </section>
+
+  <p class="account-login"><a href="{% url 'quiz:list' %}">بازگشت به فهرست آزمون‌ها</a></p>
+</main>
+{% endblock %}

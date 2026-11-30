@@ -12,6 +12,8 @@ class GemReason(models.TextChoices):
 
 	PROFILE_COMPLETE = 'profile_complete', 'تکمیل پروفایل'
 	EPISODE_COMPLETE = 'episode_complete', 'پایان یک قسمت'
+	QUIZ_COMPLETE = 'quiz_complete', 'پایان یک آزمون'
+	QUIZ_PASS = 'quiz_pass', 'قبولی در آزمون'
 	PURCHASE = 'purchase', 'خرید از فروشگاه'
 	ORDER_DISCOUNT = 'order_discount', 'تخفیف سفارش'
 	INVITE_STUDENT = 'invite_student', 'پیوستن با کد دعوت'

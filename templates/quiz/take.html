@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% load persian %}
+{% load jformat %}
+
+{% block title %}آزمون: {{ quiz.title }} | تاتامی پلاس{% endblock %}
+{% block content %}
+<main class="page-main">
+  <p class="eyebrow">در حال آزمون</p>
+  <h1 class="page-title">{{ quiz.title }}</h1>
+  <p class="page-copy">
+    {{ questions|length|persian_digits }} سوال · نمرهٔ قبولی {{ quiz.pass_score|persian_digits }}٪
+    {% if deadline %} · مهلت تا {{ deadline|jformat:'%Y/%m/%d %H:%M'|persian_digits }}{% endif %}
+  </p>
+
+  <form method="post" action="{% url 'quiz:submit' quiz.slug %}">
+    {% csrf_token %}
+
+    {% for question in questions %}
+      <article class="coach-status">
+        <p><strong>سوال {{ forloop.counter|persian_digits }}.</strong> {{ question.text }}</p>
+        <div>
+          {% for choice in question.choices.all %}
+            <label>
+              <input type="radio" name="answer_{{ question.pk }}" value="{{ choice.pk }}">
+              {{ choice.text }}
+            </label><br>
+          {% endfor %}
+        </div>
+      </article>
+    {% endfor %}
+
+    <div class="cart-summary">
+      <button class="button button-dark" type="submit">ثبت پاسخ‌ها و دیدن نتیجه</button>
+      <p class="field-help">
+        جواب خالی هم ثبت می‌شود و به‌عنوان پاسخ غلط شمرده می‌شود.
+        ارسال دوبارهٔ همین فرم نتیجهٔ قبلی را تغییر نمی‌دهد.
+      </p>
+    </div>
+  </form>
+
+  <p class="account-login">
+    <a href="{% url 'quiz:detail' quiz.slug %}">بازگشت به صفحهٔ آزمون</a>
+  </p>
+</main>
+{% endblock %}

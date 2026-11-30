@@ -5,6 +5,7 @@ from club.signals import episode_completed
 from coaches.signals import student_attached
 from orders.models import Payment
 from orders.signals import payment_succeeded
+from quiz.signals import attempt_completed
 
 from .models import GemReason
 from .services import award
@@ -50,3 +51,19 @@ def award_purchase(sender, payment, **kwargs):
 		ref_id=str(order_id),
 		base_amount=payment.amount,
 	)
+
+
+@receiver(attempt_completed)
+def award_quiz_attempt(sender, user, quiz, attempt, **kwargs):
+	"""Finishing an attempt pays; passing it pays again.
+
+	Two separate rules so the team can price "took the test" and "passed the
+	test" apart, and cap each one's daily total independently — the accuracy
+	bar itself is per quiz (`Quiz.pass_score`), not a gem setting. Both
+	entries reference the same QuizAttempt, and the ledger's unique key is
+	per user and reason, so re-sending a finished form cannot pay twice.
+	An expired attempt never reaches this signal at all.
+	"""
+	award(user, GemReason.QUIZ_COMPLETE, ref=attempt)
+	if attempt.passed:
+		award(user, GemReason.QUIZ_PASS, ref=attempt)

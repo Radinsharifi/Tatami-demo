@@ -92,6 +92,10 @@
           <strong>جم‌های من</strong>
           <span>{{ gem_balance|default:0|persian_digits }} جم</span>
         </a>
+        <a class="account-card" href="{% url 'quiz:history' %}">
+          <strong>آزمون‌های من</strong>
+          <span>سوابق و نمره‌ها</span>
+        </a>
         <a class="account-card" href="{% url 'store:cart' %}">
           <strong>سبد خرید</strong>
           <span>ادامهٔ خرید</span>
