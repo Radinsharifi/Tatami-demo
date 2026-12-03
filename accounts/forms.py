@@ -4,7 +4,7 @@ from django import forms
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 
-from .models import User
+from .models import StudentProfile, User
 from .phone import normalize_iranian_phone
 from .signals import profile_completed
 
@@ -168,3 +168,25 @@ class ProfileCompletionForm(forms.Form):
         user.save(update_fields=['first_name', 'city', 'role', 'is_profile_complete', 'password'])
         profile_completed.send(sender=User, user=user)
         return user
+
+
+class ProfileEditForm(forms.ModelForm):
+    """Edit the signed-in user's own profile; no user id is ever a field.
+
+    The view always binds it to `request.user`, so a posted id cannot retarget
+    the save. `phone` and `phone_verified` are deliberately absent: the number
+    is identity and the flag is OTP proof, neither may change here.
+    """
+
+    class Meta:
+        model = User
+        fields = ('first_name', 'city', 'image')
+        labels = {'first_name': 'نام'}
+
+
+class StudentProfileForm(forms.ModelForm):
+    """رشته/سطح/کمربند — the student-only half of the profile page."""
+
+    class Meta:
+        model = StudentProfile
+        fields = ('discipline', 'level', 'belt')

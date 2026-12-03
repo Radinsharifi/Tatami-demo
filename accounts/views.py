@@ -16,9 +16,12 @@ from .forms import (
 	PhoneLoginForm,
 	PhoneOnlyForm,
 	ProfileCompletionForm,
+	ProfileEditForm,
 	ResetPasswordForm,
+	StudentProfileForm,
 )
-from .models import User
+from .models import StudentProfile, User
+from .profile_completion import breakdown, percent
 
 
 def register(request):
@@ -276,3 +279,57 @@ def account(request):
 		'coach_portfolio': portfolio,
 		'owned_gym': owned_gym,
 	})
+
+
+@login_required
+def account_profile(request):
+	"""Edit the signed-in user's own profile; the account id is never posted.
+
+	Students also edit their `StudentProfile`, which is created lazily with
+	`get_or_create` on save. Coach and gym accounts keep their existing
+	coaches/gyms editors and only get a read-only status plus a link there.
+	"""
+	is_student = request.user.role == User.Role.STUDENT
+
+	if request.method == 'POST':
+		form = ProfileEditForm(request.POST, request.FILES, instance=request.user)
+		student_form = None
+		if is_student:
+			student, _ = StudentProfile.objects.get_or_create(user=request.user)
+			student_form = StudentProfileForm(request.POST, instance=student)
+		if form.is_valid() and (student_form is None or student_form.is_valid()):
+			form.save()
+			if student_form is not None:
+				student_form.save()
+			messages.success(request, 'پروفایل شما با موفقیت ذخیره شد.')
+			return redirect('account')
+	else:
+		form = ProfileEditForm(instance=request.user)
+		student_form = None
+		if is_student:
+			student_form = StudentProfileForm(
+				instance=getattr(request.user, 'student_profile', None),
+			)
+
+	# The coach and gym editors live in apps this one may not import, so the
+	# status is read through reverse relations and the links are built by the
+	# template; a missing record simply means "not created yet".
+	portfolio = None
+	if request.user.role == User.Role.COACH:
+		portfolio = getattr(request.user, 'portfolio', None)
+	owned_gym = None
+	if request.user.role == User.Role.GYM:
+		owned_gym = request.user.owned_gyms.first()
+
+	return render(request, 'accounts/profile.html', {
+		'form': form,
+		'student_form': student_form,
+		'coach_portfolio': portfolio,
+		'owned_gym': owned_gym,
+		'completion_percent': percent(request.user),
+		'completion_rows': breakdown(request.user),
+	})
+
+
+# `config/urls.py` wires this view as `account_views.profile`.
+profile = account_profile

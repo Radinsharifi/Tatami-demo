@@ -11,8 +11,9 @@ class ContactRequestForm(forms.ModelForm):
 	`provider`, `requester`, `status` and `notified` are deliberately not
 	form fields: the view stamps them from the URL and the signed-in
 	account, so a visitor can never aim someone else's request at another
-	provider or set their own status. Only the callback phone and the
-	note are the user's to write, and both are validated here.
+	provider or set their own status. The phone and the note are the
+	user's to write; the idempotency key is minted by the page. All three
+	are validated here.
 	"""
 
 	class Meta:
@@ -37,6 +38,16 @@ class ContactRequestForm(forms.ModelForm):
 		label='شمارهٔ تماس شما',
 		max_length=20,
 		widget=forms.TextInput(attrs={'placeholder': '۰۹۱۲۳۴۵۶۷۸۹'}),
+	)
+
+	# The detail page mints one UUID per GET and the view looks the row
+	# up with it: a double click or a re-sent form carries the same key,
+	# so it can never create a second request (or a second SMS).
+	# Required — a client without a usable key fails validation before
+	# any row is written or any text is sent.
+	idempotency_key = forms.UUIDField(
+		label='کلید یکتای درخواست',
+		widget=forms.HiddenInput,
 	)
 
 	def clean_phone(self):

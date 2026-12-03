@@ -142,6 +142,11 @@ class ServiceRequest(models.Model):
 	message = models.TextField('پیام', blank=True)
 	status = models.CharField('وضعیت', max_length=20, choices=Status.choices, default=Status.NEW)
 	notified = models.BooleanField('پیامک ارسال شده', default=False)
+	# One UUID per rendered form: a duplicate click or a re-sent form
+	# carries the same key, and the view's `get_or_create` collapses
+	# them into one row (and one SMS). Nullable so rows written before
+	# this guard existed stay untouched.
+	idempotency_key = models.UUIDField('کلید یکتای درخواست', unique=True, null=True, blank=True)
 	created_at = jmodels.jDateTimeField('زمان ثبت', auto_now_add=True)
 
 	class Meta:

@@ -132,6 +132,11 @@
         {% endfor %}
       </tbody>
     </table>
+    <p class="field-help">
+      برای تغییر ساعت کاری از
+      <a class="text-link" href="{% url 'gyms:panel_edit' %}">ویرایش اطلاعات باشگاه</a>
+      استفاده کن.
+    </p>
   </section>
 
   <section id="location" aria-label="موقعیت مکانی">
@@ -151,19 +156,15 @@
           </span>
         </div>
       </div>
-      <div class="map-container">
-        <iframe class="gym-interactive-map"
-                src="https://www.openstreetmap.org/export/embed.html?bbox={{ gym.longitude|add:'-0.005' }}%2C{{ gym.latitude|add:'-0.005' }}%2C{{ gym.longitude|add:'0.005' }}%2C{{ gym.latitude|add:'0.005' }}&layer=mapnik&marker={{ gym.latitude }}%2C{{ gym.longitude }}"
-                width="100%" height="400" style="border:0;" allowfullscreen="" loading="lazy" referrerpolicy="no-referrer-when-downgrade">
-        </iframe>
-      </div>
-      <div class="map-actions">
+      <p class="map-actions">
         <a class="button button-dark" href="https://nshn.ir/?lat={{ gym.latitude }}&lng={{ gym.longitude }}" target="_blank" rel="noopener">مسیریابی با نشان (اپلیکیشن)</a>
-        <a class="button" href="https://www.openstreetmap.org/?mlat={{ gym.latitude }}&mlon={{ gym.longitude }}#map=17/{{ gym.latitude }}/{{ gym.longitude }}" target="_blank" rel="noopener">نقشه بزرگ (تعاملی)</a>
-      </div>
+      </p>
     {% else %}
       <p class="field-help">موقعیت جغرافیایی هنوز ثبت نشده است؛ هنگام ویرایش باشگاه می‌توانی آن را اضافه کنی.</p>
     {% endif %}
+    <p class="map-actions">
+      <a class="button button-dark" href="{% url 'gyms:panel_edit' %}">ویرایش اطلاعات باشگاه</a>
+    </p>
   </section>
 </main>
 {% endblock %}

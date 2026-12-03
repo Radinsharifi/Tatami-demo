@@ -1,5 +1,8 @@
+import uuid
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -35,19 +38,43 @@ def directory(request):
 	})
 
 
-def _detail_context(provider, form=None):
+def _detail_context(provider, form=None, idempotency_key=None):
 	"""Shared render context, so an invalid POST re-renders the exact page
-	the GET shows, with the bound form and its errors attached."""
+	the GET shows, with the bound form and its errors attached.
+
+	`idempotency_key` travels both ways: the GET mints a fresh UUID for
+	the form, and an invalid POST hands the submitted one back so a
+	corrected retry still collapses into a single request."""
 	return {
 		'provider': provider,
 		'form': form or ContactRequestForm(),
+		'idempotency_key': idempotency_key,
 	}
+
+
+def _submitted_key(request):
+	"""The idempotency key the client actually posted.
+
+	A valid submitted key is carried into the re-render unchanged, so
+	fixing a bad phone does not lose it. A missing or malformed key can
+	never be stored (the form already rejected it), so it is replaced
+	by a fresh UUID — otherwise the corrected resubmit would keep failing
+	validation forever."""
+	raw = (request.POST.get('idempotency_key') or '').strip()
+	try:
+		return uuid.UUID(raw)
+	except ValueError:
+		return uuid.uuid4()
 
 
 def detail(request, provider_id):
 	"""One active provider with its full information and the request form."""
 	provider = get_object_or_404(Provider, pk=provider_id, is_active=True)
-	return render(request, 'providers/detail.html', _detail_context(provider))
+	return render(
+		request,
+		'providers/detail.html',
+		_detail_context(provider, idempotency_key=uuid.uuid4()),
+	)
 
 
 @login_required
@@ -55,7 +82,10 @@ def detail(request, provider_id):
 def request_contact(request, provider_id):
 	"""Record a contact request and text the provider.
 
-	The request row is written first and never rolled back for a delivery
+	The form owns an idempotency key: a second click on the same form
+	re-posts the same UUID, `get_or_create` finds the existing row, no
+	second SMS goes out, and the visitor still gets the same success
+	reply. The row is written first and never rolled back for a delivery
 	problem: `services.send_request_notification` reports success or
 	failure, the result is stored on `ServiceRequest.notified`, and the
 	visitor always gets a confirmation that their request is on file.
@@ -69,11 +99,30 @@ def request_contact(request, provider_id):
 	)
 	if not form.is_valid():
 		messages.error(request, 'درخواست ارسال نشد؛ شمارهٔ تماس معتبر وارد کنید.')
-		return render(request, 'providers/detail.html', _detail_context(provider, form))
+		return render(
+			request,
+			'providers/detail.html',
+			_detail_context(provider, form, idempotency_key=_submitted_key(request)),
+		)
 
-	service_request = form.save()
-	service_request.notified = send_request_notification(service_request)
-	service_request.save(update_fields=['notified'])
+	# One atomic block: a crash mid-insert must never leave a
+	# half-written row; `get_or_create` absorbs the duplicate-click
+	# race internally through its own savepoint.
+	with transaction.atomic():
+		service_request, created = ServiceRequest.objects.get_or_create(
+			idempotency_key=form.cleaned_data['idempotency_key'],
+			defaults={
+				'provider': provider,
+				'requester': request.user,
+				'phone': form.cleaned_data['phone'],
+				'message': form.cleaned_data['message'],
+			},
+		)
+	if created:
+		# Only the first posting texts the provider: a resubmit of the
+		# same form reuses the row above and sends nothing.
+		service_request.notified = send_request_notification(service_request)
+		service_request.save(update_fields=['notified'])
 
 	messages.success(
 		request,

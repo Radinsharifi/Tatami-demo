@@ -1,26 +1,32 @@
-import logging
-
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
-from django.http import Http404, HttpResponse
+from django.db import transaction
+from django.forms import inlineformset_factory
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from accounts.models import User
 
 from .access import gym_or_redirect
-from .forms import GymCoachPlaceholderForm, GymForm, LinkCoachForm
-from .geocoding import GeocodingError, fetch_static_map
-from .models import Gym
+from .forms import GymCoachPlaceholderForm, GymForm, GymWorkingHourFormSet, LinkCoachForm
+from .models import Gym, GymWorkingHour
 from .services import create_gym
 
-logger = logging.getLogger(__name__)
-
-# A pin's tile never changes, so one upstream fetch can serve every page
-# view of that club (locmem per process; a shared cache scales this too).
-MAP_CACHE_TIMEOUT = 30 * 24 * 60 * 60
+# The panel edits the seven weekly rows the club already has: `extra=0`
+# keeps empty forms out of the page, `max_num=7` caps a crafted POST, and
+# `can_delete=False` keeps the week complete — times are editable, the
+# seven days are not.
+GymHoursFormSet = inlineformset_factory(
+	Gym,
+	GymWorkingHour,
+	formset=GymWorkingHourFormSet,
+	fields=('day', 'opens', 'closes', 'is_closed'),
+	extra=0,
+	max_num=7,
+	can_delete=False,
+)
 
 
 def _panel_context(gym, *, placeholder_form=None, link_form=None):
@@ -66,41 +72,6 @@ def detail(request, gym_id):
 	})
 
 
-def map_image(request, gym_id):
-	"""Neshan's static map for one club, served from our own URL.
-
-	Public exactly like `detail` (active clubs only), plus the signed-in
-	owner/staff for a `pending` club so the panel can show it too. The
-	browser only ever sees `/gyms/<id>/map/` — the upstream URL carries
-	the Service Key and stays on the server. Failures answer 503 and are
-	never cached, so the template's `onerror` can drop the figure and a
-	later view retries.
-	"""
-	gym = get_object_or_404(Gym, pk=gym_id)
-	user = request.user
-	if gym.status != Gym.Status.ACTIVE and not (user.is_staff or user == gym.owner):
-		raise Http404
-	if gym.latitude is None or gym.longitude is None:
-		raise Http404
-
-	cache_key = f'gyms:map:{gym.pk}:{gym.latitude}:{gym.longitude}'
-	tile = cache.get(cache_key)
-	if tile is None:
-		try:
-			tile = fetch_static_map(gym.latitude, gym.longitude)
-		except GeocodingError as exc:
-			# Say why on the console — a bare "Service Unavailable" made
-			# a missing key and a Neshan refusal look identical.
-			logger.warning('Neshan static map failed for gym %s: %s', gym_id, exc)
-			return HttpResponse(status=503)
-		cache.set(cache_key, tile, MAP_CACHE_TIMEOUT)
-
-	body, content_type = tile
-	response = HttpResponse(body, content_type=content_type)
-	response['Cache-Control'] = 'public, max-age=86400'
-	return response
-
-
 @login_required
 def create(request):
 	"""Flow one of the PRD: the owner's first club, created right after OTP."""
@@ -141,6 +112,46 @@ def panel(request):
 	if gym is None:
 		return redirect_response
 	return render(request, 'gyms/panel.html', _panel_context(gym))
+
+
+@login_required
+def panel_edit(request):
+	"""Owner edit of the club's contact details, pin, and weekly hours.
+
+	`GymForm` carries no `status`/`owner`/`created_by`: those stay
+	admin-owned, so this flow can never approve a club or retarget its owner.
+	Both halves save in one transaction — a half-saved page would show
+	hours the owner never confirmed, or the reverse.
+	"""
+	gym, redirect_response = gym_or_redirect(request)
+	if gym is None:
+		return redirect_response
+
+	# `location` is not a model field, so `model_to_dict` cannot pre-fill
+	# it; seed the paste-box from the stored coordinates instead.
+	form = GymForm(
+		request.POST or None,
+		instance=gym,
+		initial={'location': gym.coordinates},
+	)
+	hours_formset = GymHoursFormSet(request.POST or None, instance=gym)
+	if request.method == 'POST':
+		# Validate both halves even when the first fails: the re-rendered
+		# page must show every error, and nothing may save partially.
+		form_valid = form.is_valid()
+		hours_valid = hours_formset.is_valid()
+		if form_valid and hours_valid:
+			with transaction.atomic():
+				form.save()
+				hours_formset.save()
+			messages.success(request, 'اطلاعات باشگاه و ساعت کاری ذخیره شد.')
+			return redirect('gyms:panel')
+
+	return render(request, 'gyms/edit.html', {
+		'gym': gym,
+		'form': form,
+		'hours_formset': hours_formset,
+	})
 
 
 @login_required

@@ -1,16 +1,22 @@
+import io
 from datetime import timedelta
 
 from django.contrib.auth import authenticate, get_user_model
 from django.core.cache import cache
 from django.contrib.auth.models import Group
+from django.core.files.storage import default_storage
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import urlencode
 import jdatetime
+from PIL import Image
 
-from .models import OTPCode, SignupLead
+from .models import OTPCode, SignupLead, StudentProfile
 from .phone import normalize_iranian_phone
+from .profile_completion import breakdown, percent
 from .sms import FakeSMSBackend
 
 
@@ -492,4 +498,327 @@ class AccountPageTests(TestCase):
 		response = self.client.get(reverse('account'))
 
 		self.assertContains(response, '۰۹۱۲۰۰۰۰۰۱۱')  # Persian digits of the phone
+
+
+class ProfileEditPageTests(TestCase):
+	phone = '09120000030'
+	password = 'Safe-Training-Password-914!'
+
+	def make_user(self, phone=None, **extra):
+		extra.setdefault('password', self.password)
+		extra.setdefault('is_profile_complete', True)
+		extra.setdefault('role', get_user_model().Role.STUDENT)
+		return get_user_model().objects.create_user(phone=phone or self.phone, **extra)
+
+	def make_image(self):
+		buffer = io.BytesIO()
+		Image.new('RGB', (4, 4), (200, 30, 30)).save(buffer, format='PNG')
+		return SimpleUploadedFile('avatar.png', buffer.getvalue(), content_type='image/png')
+
+	def upload_avatar(self, user):
+		"""POST an avatar and return its stored name, cleaning the file up."""
+		self.client.post(reverse('account_profile'), {
+			'first_name': '',
+			'city': '',
+			'image': self.make_image(),
+		})
+		stored = get_user_model().objects.get(pk=user.pk).image.name
+		if stored:
+			self.addCleanup(default_storage.delete, stored)
+		return stored
+
+	def test_profile_page_renders_for_a_signed_in_student(self):
+		user = self.make_user(first_name='هنرجوی آزمایشی', city='کرج')
+		self.client.force_login(user)
+
+		response = self.client.get(reverse('account_profile'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'accounts/profile.html')
+		self.assertContains(response, 'هنرجوی آزمایشی')
+		self.assertContains(response, 'کرج')
+		self.assertContains(response, 'درصد تکمیل پروفایل')
+		# The form exposes no account id, so nothing in it can retarget a save.
+		self.assertNotContains(response, 'name="id"')
+		self.assertNotContains(response, 'name="user"')
+		# Two of seven points: name and city, but no image, no OTP proof and
+		# no student fields yet.
+		self.assertEqual(response.context['completion_percent'], 28)
+		self.assertEqual(len(response.context['completion_rows']), 2)
+
+	def test_guest_is_sent_to_login_with_next_preserved(self):
+		response = self.client.get(reverse('account_profile'))
+
+		expected = f"{reverse('phone_auth:login')}?{urlencode({'next': reverse('account_profile')})}"
+		self.assertRedirects(response, expected)
+
+	def test_account_page_links_to_the_profile_editor(self):
+		user = self.make_user(phone='09120000032')
+		self.client.force_login(user)
+
+		response = self.client.get(reverse('account'))
+
+		self.assertContains(response, reverse('account_profile'))
+
+	def test_post_saves_first_name_and_city(self):
+		user = self.make_user()
+		self.client.force_login(user)
+
+		response = self.client.post(reverse('account_profile'), {
+			'first_name': 'نام تازه',
+			'city': 'اصفهان',
+		})
+
+		self.assertRedirects(response, reverse('account'))
+		fresh = get_user_model().objects.get(pk=user.pk)
+		self.assertEqual(fresh.first_name, 'نام تازه')
+		self.assertEqual(fresh.city, 'اصفهان')
+
+	def test_image_upload_is_saved_and_displayed(self):
+		user = self.make_user()
+		self.client.force_login(user)
+
+		stored = self.upload_avatar(user)
+
+		self.assertTrue(stored.startswith('avatars/'))
+		response = self.client.get(reverse('account_profile'))
+		self.assertContains(response, 'avatars/')
+
+	def test_clearing_the_image_empties_the_field(self):
+		user = self.make_user()
+		self.client.force_login(user)
+		self.assertTrue(self.upload_avatar(user))
+
+		response = self.client.post(reverse('account_profile'), {
+			'first_name': '',
+			'city': '',
+			'image-clear': 'on',
+		})
+
+		self.assertRedirects(response, reverse('account'))
+		self.assertFalse(get_user_model().objects.get(pk=user.pk).image.name)
+
+	def test_student_fields_persist_across_logout_and_login(self):
+		user = self.make_user()
+		self.client.force_login(user)
+
+		response = self.client.post(reverse('account_profile'), {
+			'first_name': 'نام تازه',
+			'city': 'اصفهان',
+			'discipline': 'جودو',
+			'level': 'پیشرفته',
+			'belt': 'مشکی',
+		})
+		self.assertRedirects(response, reverse('account'))
+		self.client.logout()
+
+		self.assertTrue(self.client.login(phone=self.phone, password=self.password))
+		profile = StudentProfile.objects.get(user=get_user_model().objects.get(pk=user.pk))
+		self.assertEqual(profile.discipline, 'جودو')
+		self.assertEqual(profile.level, 'پیشرفته')
+		self.assertEqual(profile.belt, 'مشکی')
+
+		response = self.client.get(reverse('account_profile'))
+		self.assertContains(response, 'جودو')
+		self.assertContains(response, 'پیشرفته')
+		self.assertContains(response, 'مشکی')
+
+	def test_completion_percent_rises_after_filling_fields(self):
+		user = self.make_user()
+		self.client.force_login(user)
+		before = self.client.get(reverse('account_profile')).context['completion_percent']
+
+		self.client.post(reverse('account_profile'), {
+			'first_name': 'نام تازه',
+			'city': 'اصفهان',
+			'discipline': 'جودو',
+			'level': 'پیشرفته',
+			'belt': 'مشکی',
+		})
+
+		after = self.client.get(reverse('account_profile')).context['completion_percent']
+		self.assertLess(before, after)
+
+	def test_posting_cannot_touch_a_second_account(self):
+		owner = self.make_user()
+		other = get_user_model().objects.create_user(
+			phone='09120000031',
+			first_name='دیگری',
+			city='تبریز',
+			is_profile_complete=True,
+		)
+		StudentProfile.objects.create(user=other, discipline='کشتی')
+		self.client.force_login(owner)
+
+		response = self.client.post(reverse('account_profile'), {
+			'first_name': 'نام تازه',
+			'city': 'اصفهان',
+			'discipline': 'جودو',
+			'user': other.pk,
+			'id': other.pk,
+			'pk': other.pk,
+			'phone': other.phone,
+			'phone_verified': 'on',
+		})
+
+		self.assertRedirects(response, reverse('account'))
+		other = get_user_model().objects.get(pk=other.pk)
+		self.assertEqual(other.first_name, 'دیگری')
+		self.assertEqual(other.city, 'تبریز')
+		self.assertEqual(other.student_profile.discipline, 'کشتی')
+		self.assertFalse(other.phone_verified)
+		owner = get_user_model().objects.get(pk=owner.pk)
+		self.assertEqual(owner.first_name, 'نام تازه')
+		self.assertEqual(owner.city, 'اصفهان')
+		self.assertEqual(owner.phone, self.phone)
+		self.assertFalse(owner.phone_verified)
+
+
+class ProfileRoleBranchTests(TestCase):
+	def render_for(self, phone, role):
+		user = get_user_model().objects.create_user(
+			phone=phone,
+			role=role,
+			is_profile_complete=True,
+		)
+		self.client.force_login(user)
+		return self.client.get(reverse('account_profile'))
+
+	def test_coach_role_gets_status_and_its_own_section(self):
+		response = self.render_for('09120000050', get_user_model().Role.COACH)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'accounts/profile.html')
+		self.assertIsNone(response.context['student_form'])
+		# `coaches` registers its own section from `CoachesConfig.ready()`,
+		# so a coach sees the common rows plus the coach one — never a
+		# student section, and never a crash when the portfolio is missing.
+		self.assertEqual(
+			[label for label, _, _ in response.context['completion_rows']],
+			['اطلاعات پایه', 'اطلاعات مربی'],
+		)
+		self.assertEqual(response.context['completion_percent'], 0)
+		self.assertContains(response, 'حساب مربی')
+		self.assertContains(response, 'ویرایش پورتفولیو')
+
+	def test_gym_role_gets_status_and_a_link_to_its_panel(self):
+		response = self.render_for('09120000051', get_user_model().Role.GYM)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'accounts/profile.html')
+		self.assertIsNone(response.context['student_form'])
+		# `gyms` registers its own section from `GymsConfig.ready()`.
+		self.assertEqual(
+			[label for label, _, _ in response.context['completion_rows']],
+			['اطلاعات پایه', 'اطلاعات باشگاه'],
+		)
+		self.assertContains(response, 'حساب باشگاه')
+		self.assertContains(response, 'پنل باشگاه')
+
+	def test_unknown_role_falls_back_to_the_common_section(self):
+		user = get_user_model().objects.create_user(
+			phone='09120000052',
+			role='visitor',
+			is_profile_complete=True,
+		)
+
+		rows = breakdown(user)
+
+		self.assertEqual(len(rows), 1)
+		self.assertEqual(rows[0][0], 'اطلاعات پایه')
+		self.assertEqual(percent(user), 0)
+
+
+@override_settings(SMS_BACKEND='accounts.sms.FakeSMSBackend')
+class PhoneVerifiedTests(TestCase):
+	phone = '09120000040'
+	password = 'Safe-Training-Password-914!'
+
+	def setUp(self):
+		cache.clear()
+		FakeSMSBackend.messages.clear()
+
+	def verify_by_sms(self, role='student'):
+		"""Drive the real OTP flow: request a code, then submit the sent one."""
+		self.client.post(reverse('phone_auth:sms_login'), {'phone': self.phone, 'role': role})
+		_, code = FakeSMSBackend.messages[-1]
+		return self.client.post(reverse('phone_auth:verify_otp'), {'code': code})
+
+	def test_otp_verification_marks_the_number_verified(self):
+		self.verify_by_sms()
+
+		user = get_user_model().objects.get(phone=self.phone)
+		self.assertTrue(user.phone_verified)
+		self.assertEqual(int(self.client.session['_auth_user_id']), user.pk)
+
+	def test_password_login_never_marks_the_number_verified(self):
+		get_user_model().objects.create_user(
+			phone=self.phone,
+			password=self.password,
+			is_profile_complete=True,
+		)
+
+		response = self.client.post(reverse('phone_auth:login'), {
+			'phone': self.phone,
+			'password': self.password,
+		})
+
+		self.assertRedirects(response, reverse('account'))
+		self.assertFalse(get_user_model().objects.get(phone=self.phone).phone_verified)
+
+	def test_existing_admin_created_account_is_picked_up_by_otp(self):
+		# An account made through the staff route already holds this phone and
+		# the coach role; OTP must adopt it instead of duplicating it.
+		staff = get_user_model().objects.create_superuser(
+			phone='09120000199',
+			password=self.password,
+		)
+		self.client.force_login(staff)
+		response = self.client.post(reverse('admin:accounts_user_add'), {
+			'username': 'admin-made-coach',
+			'password1': self.password,
+			'password2': self.password,
+			'phone': self.phone,
+			'role': get_user_model().Role.COACH,
+			'city': 'کرج',
+			'is_profile_complete': 'on',
+		})
+		self.assertEqual(response.status_code, 302)
+		self.assertTrue(get_user_model().objects.filter(phone=self.phone).exists())
+		self.client.logout()
+
+		self.verify_by_sms(role='student')
+
+		user = get_user_model().objects.get(phone=self.phone)
+		self.assertEqual(user.role, get_user_model().Role.COACH)
+		self.assertTrue(user.phone_verified)
+		self.assertEqual(get_user_model().objects.filter(phone=self.phone).count(), 1)
+
+
+class UserAdminProfileFieldsTests(TestCase):
+	def setUp(self):
+		self.staff = get_user_model().objects.create_superuser(
+			phone='09120000190',
+			password='Safe-Training-Password-914!',
+		)
+		self.client.force_login(self.staff)
+
+	def test_changelist_shows_the_verification_column(self):
+		get_user_model().objects.create_user(phone='09120000191')
+
+		response = self.client.get(reverse('admin:accounts_user_changelist'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'شماره تأییدشده')
+
+	def test_change_form_renders_image_and_readonly_verification(self):
+		user = get_user_model().objects.create_user(phone='09120000192')
+
+		response = self.client.get(reverse('admin:accounts_user_change', args=[user.pk]))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'name="image"')
+		self.assertContains(response, 'شماره تأییدشده')
+		# OTP proof is readonly, so the admin never gets an input for it.
+		self.assertNotContains(response, 'name="phone_verified"')
 

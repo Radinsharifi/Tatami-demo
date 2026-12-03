@@ -1,0 +1,102 @@
+{% extends 'base.html' %}
+{% load persian %}
+
+{% block title %}ویرایش پروفایل | تاتامی پلاس{% endblock %}
+{% block content %}
+<main class="page-main auth-main">
+  <p class="eyebrow">حساب کاربری تاتامی پلاس</p>
+  <h1 class="page-title">ویرایش پروفایل</h1>
+
+  <div class="form-field">
+    <label>شمارهٔ همراه</label>
+    <p>
+      {{ user.phone|default:'—'|persian_digits }}
+      {% if user.phone_verified %}
+        <span class="status-chip">تأیید شده</span>
+      {% else %}
+        <span class="status-chip status-none">تأیید نشده</span>
+      {% endif %}
+    </p>
+    <div class="field-help">شمارهٔ همراه و تأیید آن از این صفحه قابل ویرایش نیستند.</div>
+  </div>
+
+  <section class="coach-status" aria-label="درصد تکمیل پروفایل">
+    <div class="status-head">
+      <h2>درصد تکمیل پروفایل</h2>
+      <span class="status-chip">{{ completion_percent|persian_digits }}٪</span>
+    </div>
+    <ul>
+      {% for label, earned, total in completion_rows %}
+        <li>{{ label }}: {{ earned|persian_digits }} از {{ total|persian_digits }}</li>
+      {% empty %}
+        <li>موردی برای شمارش وجود ندارد.</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <form class="auth-form" method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="form-errors">{{ form.non_field_errors }}</div>{% endif %}
+    {% for field in form %}
+      <div class="form-field">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% if field.help_text %}<div class="field-help">{{ field.help_text }}</div>{% endif %}
+        {% for error in field.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+      </div>
+    {% endfor %}
+
+    {% if student_form %}
+      <h2>اطلاعات هنرجو</h2>
+      {% if student_form.non_field_errors %}<div class="form-errors">{{ student_form.non_field_errors }}</div>{% endif %}
+      {% for field in student_form %}
+        <div class="form-field">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {{ field }}
+          {% if field.help_text %}<div class="field-help">{{ field.help_text }}</div>{% endif %}
+          {% for error in field.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+        </div>
+      {% endfor %}
+    {% endif %}
+
+    <button class="button button-dark" type="submit">ذخیره پروفایل</button>
+  </form>
+
+  {% if user.role == 'coach' %}
+    <section class="coach-status" aria-label="وضعیت حساب مربی">
+      <div class="status-head">
+        <h2>حساب مربی</h2>
+        {% if coach_portfolio %}
+          <span class="status-chip status-{{ coach_portfolio.status }}">{{ coach_portfolio.get_status_display }}</span>
+        {% else %}
+          <span class="status-chip status-none">پورتفولیو ثبت نشده</span>
+        {% endif %}
+      </div>
+      <p>اطلاعات مربیگری شما در پورتفولیوی مربیگری ویرایش می‌شود.</p>
+      {% url 'coaches:portfolio' as coach_editor_url %}
+      {% if coach_editor_url %}
+        <a class="button button-dark" href="{{ coach_editor_url }}">ویرایش پورتفولیو</a>
+      {% endif %}
+    </section>
+  {% elif user.role == 'gym' %}
+    <section class="coach-status" aria-label="وضعیت حساب باشگاه">
+      <div class="status-head">
+        <h2>حساب باشگاه</h2>
+        {% if owned_gym %}
+          <span class="status-chip status-{{ owned_gym.status }}">{{ owned_gym.get_status_display }}</span>
+        {% else %}
+          <span class="status-chip status-none">باشگاه ثبت نشده</span>
+        {% endif %}
+      </div>
+      <p>اطلاعات باشگاه در پنل باشگاه ویرایش می‌شود.</p>
+      {% url 'gyms:panel' as gym_panel_url %}
+      {% url 'gyms:panel_edit' as gym_edit_url %}
+      {% if gym_edit_url %}
+        <a class="button button-dark" href="{{ gym_edit_url }}">ویرایش اطلاعات باشگاه</a>
+      {% elif gym_panel_url %}
+        <a class="button button-dark" href="{{ gym_panel_url }}">پنل باشگاه</a>
+      {% endif %}
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

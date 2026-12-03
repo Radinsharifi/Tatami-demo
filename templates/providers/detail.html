@@ -49,12 +49,16 @@
         {% if form.non_field_errors %}<div class="form-errors">{{ form.non_field_errors }}</div>{% endif %}
         {% for field in form %}
           <div class="form-field">
-            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
-            {{ field }}
-            {% if field.help_text %}<div class="field-help">{{ field.help_text }}</div>{% endif %}
+            {% if not field.is_hidden %}
+              <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {{ field }}
+              {% if field.help_text %}<div class="field-help">{{ field.help_text }}</div>{% endif %}
+            {% endif %}
             {% for error in field.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
           </div>
         {% endfor %}
+        {# Minted on GET and carried back on an invalid POST; it sits after the loop so this is the value that gets submitted. #}
+        <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
         <button class="button button-dark" type="submit">ارسال درخواست ارتباط</button>
       </form>
     {% else %}

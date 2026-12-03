@@ -7,3 +7,4 @@ class CoachesConfig(AppConfig):
 
     def ready(self):
         import coaches.signals  # noqa: F401  (creates the profile on approval)
+        import coaches.profile_completion  # noqa: F401  (registers the completion section)

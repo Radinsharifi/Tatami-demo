@@ -16,6 +16,14 @@ class User(AbstractUser):
 	date_joined = jmodels.jDateTimeField('تاریخ عضویت', default=timezone.now)
 	city = models.CharField('شهر', max_length=100, blank=True)
 	is_profile_complete = models.BooleanField('تکمیل پروفایل', default=True)
+	# Avatars are public, so the default storage is enough; coach certificates
+	# are the private case and use PrivateUploadStorage instead.
+	image = models.ImageField('تصویر پروفایل', upload_to='avatars/%Y/%m/', blank=True)
+	# Invariant: only `auth_services.verify_otp` may write this flag. It records
+	# that the holder proved the number with an SMS code, so password login must
+	# never set it. There is deliberately no backfill migration: existing rows
+	# stay False and flip on the user's next OTP login.
+	phone_verified = models.BooleanField('شماره تأییدشده', default=False)
 	# Cached Sum(GemTransaction.amount). Never edited directly; the gems service
 	# keeps it in step with the ledger inside the same transaction.
 	gem_balance = models.PositiveIntegerField('موجودی جم', default=0, editable=False)
@@ -111,3 +119,36 @@ class SignupLead(models.Model):
 
 	def __str__(self):
 		return f'{self.user} ({self.get_status_display()})'
+
+
+class StudentProfile(models.Model):
+	"""Student-only profile extras: رشته، سطح، کمربند.
+
+	Coach and club membership are deliberately NOT modelled here: those links
+	already exist as `coaches.CoachStudent` and `gyms.GymStudent`, and
+	`accounts` must never import those apps. Only data that belongs to the
+	account itself lives on this row, which is why it hangs off the user with
+	a one-to-one instead.
+	"""
+
+	objects = jmodels.jManager()
+
+	user = models.OneToOneField(
+		settings.AUTH_USER_MODEL,
+		verbose_name='هنرجو',
+		on_delete=models.CASCADE,
+		related_name='student_profile',
+	)
+	discipline = models.CharField('رشته', max_length=100, blank=True)
+	level = models.CharField('سطح', max_length=100, blank=True)
+	belt = models.CharField('کمربند', max_length=100, blank=True)
+	created_at = jmodels.jDateTimeField('زمان ایجاد', auto_now_add=True)
+	updated_at = jmodels.jDateTimeField('زمان ویرایش', auto_now=True)
+
+	class Meta:
+		verbose_name = 'پروفایل هنرجو'
+		verbose_name_plural = 'پروفایل‌های هنرجوها'
+		ordering = ['-updated_at']
+
+	def __str__(self):
+		return f'{self.user} ({self.discipline or "بدون رشته"})'

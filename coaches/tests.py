@@ -9,7 +9,10 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from accounts.profile_completion import breakdown, percent
+
 from .models import CoachInvite, CoachPortfolio, CoachStudent
+from .profile_completion import coach_section
 
 
 class CoachWorkflowTests(TestCase):
@@ -521,3 +524,47 @@ class CoachHubTests(TestCase):
 
 		self.assertContains(response, 'مدرک ناخوانا بود.')
 		self.assertContains(response, 'ویرایش و ارسال دوباره')
+
+
+class CoachCompletionSectionTests(TestCase):
+	"""The coach share of the profile-completion percentage (spec P-B02).
+
+	`accounts` cannot import `coaches`, so the section is registered from
+	`CoachesConfig.ready()`; these tests pin both the arithmetic and the
+	registration itself.
+	"""
+
+	def test_a_coach_without_a_portfolio_scores_zero_of_the_full_total(self):
+		coach = _make_user('completion-none', role=get_user_model().Role.COACH)
+
+		self.assertEqual(coach_section(coach), (0, 10))
+
+	def test_only_the_fields_the_coach_filled_in_are_counted(self):
+		coach = _make_user('completion-partial', role=get_user_model().Role.COACH)
+		# One editor field filled; the other nine stay at their defaults.
+		CoachPortfolio.objects.create(user=coach, display_name='مربی ناقص')
+
+		self.assertEqual(coach_section(coach), (1, 10))
+
+	def test_approval_state_and_roster_never_move_the_score(self):
+		coach = _make_user('completion-status', role=get_user_model().Role.COACH)
+		portfolio = CoachPortfolio.objects.create(
+			user=coach,
+			display_name='مربی تأییدشده',
+			status=CoachPortfolio.Status.APPROVED,
+			is_published=True,
+		)
+
+		# Status/publishing belong to the team and the roster is not profile
+		# data: neither may inflate what the coach can complete alone.
+		self.assertEqual(coach_section(coach), (1, 10))
+		self.assertEqual(portfolio.status, CoachPortfolio.Status.APPROVED)
+
+	def test_the_section_is_registered_under_the_coach_role(self):
+		coach = _make_user('completion-registered', role=get_user_model().Role.COACH)
+
+		rows = {label: (earned, total) for label, earned, total in breakdown(coach)}
+
+		self.assertEqual(list(rows), ['اطلاعات پایه', 'اطلاعات مربی'])
+		self.assertEqual(rows['اطلاعات مربی'], (0, 10))
+		self.assertEqual(percent(coach), 0)

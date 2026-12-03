@@ -2,6 +2,7 @@ from django.contrib import admin
 from django_jalali.admin.filters import JDateFieldListFilter
 
 from .models import Provider, ServiceCategory, ServiceRequest
+from .services import send_request_notification
 
 
 @admin.register(ServiceCategory)
@@ -54,7 +55,33 @@ class ServiceRequestAdmin(admin.ModelAdmin):
 	list_filter = ('status', 'notified', ('created_at', JDateFieldListFilter))
 	search_fields = ('phone', 'message', 'provider__name')
 	list_editable = ('status',)
-	readonly_fields = ('provider', 'requester', 'phone', 'message', 'notified', 'created_at')
+	readonly_fields = ('provider', 'requester', 'phone', 'message', 'idempotency_key', 'notified', 'created_at')
+	actions = ('resend_notification',)
+
+	@admin.action(description='ارسال دوبارهٔ پیامک')
+	def resend_notification(self, request, queryset):
+		"""Retry the provider text for rows whose SMS never left.
+
+		`services.send_request_notification` never raises — a broken or
+		unconfigured backend just reports `False` — so this action only
+		counts and reports: rows already sent are skipped, failures stay
+		`notified=False` for the next try, and the operator sees Persian
+		counts instead of a 500."""
+		sent = already_sent = failed = 0
+		for service_request in queryset:
+			if service_request.notified:
+				already_sent += 1
+				continue
+			if send_request_notification(service_request):
+				service_request.notified = True
+				service_request.save(update_fields=['notified'])
+				sent += 1
+			else:
+				failed += 1
+		self.message_user(
+			request,
+			f'{sent} پیامک ارسال شد؛ {already_sent} قبلاً ارسال شده بود؛ {failed} ناموفق بود.',
+		)
 
 	def has_add_permission(self, request):
 		# Requests come from the site, never from a blank admin form.

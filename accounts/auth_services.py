@@ -98,8 +98,14 @@ def verify_otp(phone, code, role):
 				'password': make_password(None),
 				'role': role,
 				'is_profile_complete': False,
+				'phone_verified': True,
 			},
 		)
+		# The holder just proved the number. Existing rows flip once, and only
+		# while the flag is still False, so a repeat login skips the write.
+		if not created and not user.phone_verified:
+			user.phone_verified = True
+			user.save(update_fields=['phone_verified'])
 	return user, created
 
 

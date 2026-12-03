@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase, override_settings
@@ -17,6 +19,11 @@ class OtpOnlyBackend:
 
 	def send_otp(self, phone, code):
 		pass
+
+
+def new_key():
+	"""A fresh idempotency key — one per POST that must become its own row."""
+	return str(uuid.uuid4())
 
 
 def make_user(phone='09120000030'):
@@ -182,6 +189,16 @@ class DetailTests(TestCase):
 		self.assertContains(response, 'name="phone"')
 		self.assertContains(response, 'name="message"')
 
+	def test_detail_renders_a_hidden_idempotency_key_for_signed_in_users(self):
+		self.client.force_login(make_user())
+
+		response = self.client.get(reverse('providers:detail', args=[self.provider.pk]))
+
+		# The page mints a real UUID the POST can carry back.
+		key = str(response.context['idempotency_key'])
+		uuid.UUID(key)
+		self.assertContains(response, f'name="idempotency_key" value="{key}"')
+
 
 @override_settings(SMS_BACKEND='accounts.sms.FakeSMSBackend')
 class RequestFlowTests(TestCase):
@@ -192,7 +209,10 @@ class RequestFlowTests(TestCase):
 		self.url = reverse('providers:request_contact', args=[self.provider.pk])
 
 	def test_guests_are_sent_to_login(self):
-		response = self.client.post(self.url, {'phone': '09120000030'})
+		response = self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': new_key()},
+		)
 
 		self.assertRedirects(
 			response,
@@ -205,7 +225,11 @@ class RequestFlowTests(TestCase):
 
 		response = self.client.post(
 			self.url,
-			{'phone': '۰۹۱۲۰۰۰۰۰۳۰', 'message': ' وقت پنجشنبه را می‌خواهم.'},
+			{
+				'phone': '۰۹۱۲۰۰۰۰۰۳۰',
+				'message': ' وقت پنجشنبه را می‌خواهم.',
+				'idempotency_key': new_key(),
+			},
 			follow=True,
 		)
 
@@ -226,7 +250,10 @@ class RequestFlowTests(TestCase):
 	def test_invalid_phone_re_renders_with_an_error_and_creates_nothing(self):
 		self.client.force_login(self.user)
 
-		response = self.client.post(self.url, {'phone': '123', 'message': ''})
+		response = self.client.post(
+			self.url,
+			{'phone': '123', 'message': '', 'idempotency_key': new_key()},
+		)
 
 		self.assertEqual(response.status_code, 200)
 		self.assertContains(response, 'شمارهٔ همراه باید با قالب')
@@ -238,7 +265,10 @@ class RequestFlowTests(TestCase):
 		self.provider.save()
 		self.client.force_login(self.user)
 
-		response = self.client.post(self.url, {'phone': '09120000030'})
+		response = self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': new_key()},
+		)
 
 		self.assertEqual(response.status_code, 404)
 		self.assertEqual(ServiceRequest.objects.count(), 0)
@@ -246,7 +276,11 @@ class RequestFlowTests(TestCase):
 	def test_message_is_optional(self):
 		self.client.force_login(self.user)
 
-		response = self.client.post(self.url, {'phone': '09120000030'}, follow=True)
+		response = self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': new_key()},
+			follow=True,
+		)
 
 		self.assertContains(response, 'درخواست شما ثبت شد')
 		self.assertEqual(ServiceRequest.objects.get().message, '')
@@ -254,9 +288,95 @@ class RequestFlowTests(TestCase):
 	def test_pasted_international_format_is_stored_nationally(self):
 		self.client.force_login(self.user)
 
-		self.client.post(self.url, {'phone': '+98912 000 0030'}, follow=True)
+		self.client.post(
+			self.url,
+			{'phone': '+98912 000 0030', 'idempotency_key': new_key()},
+			follow=True,
+		)
 
 		self.assertEqual(ServiceRequest.objects.get().phone, '09120000030')
+
+	def test_the_same_idempotency_key_creates_one_request_and_one_sms(self):
+		self.client.force_login(self.user)
+		payload = {
+			'phone': '09120000030',
+			'message': 'وقت شنبه را می‌خواهم',
+			'idempotency_key': new_key(),
+		}
+
+		first = self.client.post(self.url, payload, follow=True)
+		second = self.client.post(self.url, payload, follow=True)
+
+		# A duplicate click gets the identical success reply, but only
+		# one row is stored and only one text leaves for the provider.
+		self.assertContains(first, 'درخواست شما ثبت شد')
+		self.assertContains(second, 'درخواست شما ثبت شد')
+		self.assertEqual(ServiceRequest.objects.count(), 1)
+		self.assertEqual(len(FakeSMSBackend.texts), 1)
+
+	def test_a_fresh_idempotency_key_creates_a_second_request_and_sms(self):
+		self.client.force_login(self.user)
+
+		self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': new_key()},
+			follow=True,
+		)
+		self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': new_key()},
+			follow=True,
+		)
+
+		self.assertEqual(ServiceRequest.objects.count(), 2)
+		self.assertEqual(len(FakeSMSBackend.texts), 2)
+
+	def test_a_post_without_a_usable_key_creates_nothing_and_re_renders_a_key(self):
+		self.client.force_login(self.user)
+
+		# Missing key.
+		response = self.client.post(self.url, {'phone': '09120000030'})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertIn('idempotency_key', response.context['form'].errors)
+		self.assertEqual(ServiceRequest.objects.count(), 0)
+		self.assertEqual(FakeSMSBackend.texts, [])
+		self.assertContains(response, 'name="idempotency_key"')
+
+		# Malformed key.
+		response = self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': 'not-a-uuid'},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertIn('idempotency_key', response.context['form'].errors)
+		self.assertEqual(ServiceRequest.objects.count(), 0)
+		self.assertEqual(FakeSMSBackend.texts, [])
+		self.assertContains(response, 'name="idempotency_key"')
+
+	def test_a_bad_phone_keeps_the_submitted_key_for_the_corrected_retry(self):
+		self.client.force_login(self.user)
+		key = new_key()
+
+		response = self.client.post(
+			self.url,
+			{'phone': '123', 'idempotency_key': key},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, f'name="idempotency_key" value="{key}"')
+
+		# The corrected resubmit reuses that key, so it still collapses
+		# into exactly one request and one SMS.
+		self.client.post(
+			self.url,
+			{'phone': '09120000030', 'idempotency_key': key},
+			follow=True,
+		)
+
+		self.assertEqual(ServiceRequest.objects.count(), 1)
+		self.assertEqual(len(FakeSMSBackend.texts), 1)
 
 
 @override_settings(SMS_BACKEND='')
@@ -272,7 +392,7 @@ class MissingGatewayTests(TestCase):
 
 		response = self.client.post(
 			reverse('providers:request_contact', args=[self.provider.pk]),
-			{'phone': '09120000030'},
+			{'phone': '09120000030', 'idempotency_key': new_key()},
 			follow=True,
 		)
 
@@ -358,3 +478,75 @@ class AdminTests(TestCase):
 
 		# `has_add_permission` is False, so the add page never opens.
 		self.assertEqual(response.status_code, 403)
+
+	@override_settings(SMS_BACKEND='accounts.sms.FakeSMSBackend')
+	def test_resend_action_texts_a_request_that_never_left(self):
+		FakeSMSBackend.texts.clear()
+		service_request = ServiceRequest.objects.create(
+			provider=self.provider,
+			phone='09120000030',
+			notified=False,
+		)
+		self.client.force_login(self.staff)
+
+		response = self.client.post(
+			reverse('admin:providers_servicerequest_changelist'),
+			{
+				'action': 'resend_notification',
+				'_selected_action': [str(service_request.pk)],
+			},
+			follow=True,
+		)
+
+		service_request.refresh_from_db()
+		self.assertTrue(service_request.notified)
+		self.assertEqual(len(FakeSMSBackend.texts), 1)
+		self.assertContains(response, '1 پیامک ارسال شد')
+
+	@override_settings(SMS_BACKEND='accounts.sms.FakeSMSBackend')
+	def test_resend_action_never_repeats_a_text_that_already_left(self):
+		FakeSMSBackend.texts.clear()
+		service_request = ServiceRequest.objects.create(
+			provider=self.provider,
+			phone='09120000030',
+			notified=True,
+		)
+		self.client.force_login(self.staff)
+
+		response = self.client.post(
+			reverse('admin:providers_servicerequest_changelist'),
+			{
+				'action': 'resend_notification',
+				'_selected_action': [str(service_request.pk)],
+			},
+			follow=True,
+		)
+
+		service_request.refresh_from_db()
+		self.assertTrue(service_request.notified)
+		self.assertEqual(FakeSMSBackend.texts, [])
+		self.assertContains(response, '1 قبلاً ارسال شده بود')
+
+	@override_settings(SMS_BACKEND='providers.tests.OtpOnlyBackend')
+	def test_resend_action_reports_a_dead_backend_without_raising(self):
+		# No `send_text` on this backend: the action must degrade into a
+		# Persian count instead of a 500, leaving the row for the next try.
+		service_request = ServiceRequest.objects.create(
+			provider=self.provider,
+			phone='09120000030',
+			notified=False,
+		)
+		self.client.force_login(self.staff)
+
+		response = self.client.post(
+			reverse('admin:providers_servicerequest_changelist'),
+			{
+				'action': 'resend_notification',
+				'_selected_action': [str(service_request.pk)],
+			},
+			follow=True,
+		)
+
+		service_request.refresh_from_db()
+		self.assertFalse(service_request.notified)
+		self.assertContains(response, '1 ناموفق بود')

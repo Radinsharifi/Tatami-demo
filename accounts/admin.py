@@ -9,14 +9,17 @@ from .models import SignupLead, User
 class UserAdmin(DjangoUserAdmin):
 	fieldsets = DjangoUserAdmin.fieldsets + (
 		('تاتامی پلاس', {'fields': ('role',)}),
-		('اطلاعات تماس و پروفایل', {'fields': ('phone', 'city', 'is_profile_complete')}),
+		('اطلاعات تماس و پروفایل', {'fields': ('phone', 'city', 'image', 'is_profile_complete', 'phone_verified')}),
 	)
 	add_fieldsets = DjangoUserAdmin.add_fieldsets + (
 		('تاتامی پلاس', {'fields': ('role',)}),
-		('اطلاعات تماس و پروفایل', {'fields': ('phone', 'city', 'is_profile_complete')}),
+		('اطلاعات تماس و پروفایل', {'fields': ('phone', 'city', 'image', 'is_profile_complete', 'phone_verified')}),
 	)
-	list_display = (*DjangoUserAdmin.list_display, 'phone', 'role', 'is_profile_complete')
+	list_display = (*DjangoUserAdmin.list_display, 'phone', 'role', 'is_profile_complete', 'phone_verified')
 	list_filter = (*DjangoUserAdmin.list_filter, 'role', 'is_profile_complete')
+	# OTP proof: the admin may show it, but only `verify_otp` may ever write it,
+	# so keeping it readonly also removes it from the change form's inputs.
+	readonly_fields = ('phone_verified',)
 
 
 @admin.register(SignupLead)

@@ -9,6 +9,7 @@
   {% if user.is_authenticated %}
     <h1 class="page-title">خوش آمدی، {{ user.get_full_name|default:user.phone|default:'همراه عزیز'|persian_digits }}</h1>
     <p class="page-copy">نوع حساب: {{ user.get_role_display }}.</p>
+    <p class="page-copy"><a class="text-link" href="{% url 'account_profile' %}">ویرایش پروفایل</a></p>
 
     {% if user.role == 'coach' %}
       <section class="coach-status" aria-label="وضعیت پورتفولیوی مربیگری">

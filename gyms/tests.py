@@ -6,18 +6,20 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from django.contrib.auth import get_user_model
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 # Test-only import: the roster panel links coach accounts, so the fixtures
 # need real portfolios. Production code in `gyms` never imports `coaches`.
+from accounts.profile_completion import breakdown
+
 from coaches.models import CoachPortfolio
 from coaches.templatetags.persian import persian_digits
 
-from .geocoding import GeocodingError, fetch_static_map, geocode, reverse_geocode
+from .geocoding import GeocodingError, geocode, reverse_geocode
 from .models import Gym, GymCoachPlaceholder, GymWorkingHour
+from .profile_completion import gym_section
 from .services import create_gym, ensure_working_hours
 
 VALID_GYM = {
@@ -250,6 +252,170 @@ class GymPanelTests(TestCase):
 		response = self.client.get(reverse('gyms:panel'))
 
 		self.assertRedirects(response, reverse('gyms:create'))
+
+
+class GymPanelEditTests(TestCase):
+	"""The owner edits contact info, location, and the weekly hours (P-B03)."""
+
+	def setUp(self):
+		self.owner = make_user('09120000050', role=get_user_model().Role.GYM)
+		self.gym = create_gym(
+			owner=self.owner,
+			created_by=self.owner,
+			status=Gym.Status.PENDING,
+			**VALID_GYM,
+		)
+		self.student = make_user('09120000051')
+		self.url = reverse('gyms:panel_edit')
+
+	def hours_payload(self, **overrides):
+		"""The seven weekly rows the way the inline formset posts them."""
+		payload = {}
+		# The formset iterates the rows in `day` order, so index 0 is Saturday.
+		for index, hour in enumerate(self.gym.working_hours.all()):
+			payload[f'working_hours-{index}-id'] = str(hour.pk)
+			payload[f'working_hours-{index}-day'] = str(hour.day)
+			payload[f'working_hours-{index}-opens'] = (
+				hour.opens.strftime('%H:%M') if hour.opens else ''
+			)
+			payload[f'working_hours-{index}-closes'] = (
+				hour.closes.strftime('%H:%M') if hour.closes else ''
+			)
+			payload[f'working_hours-{index}-is_closed'] = 'on' if hour.is_closed else ''
+		payload.update({
+			'working_hours-TOTAL_FORMS': '7',
+			'working_hours-INITIAL_FORMS': '7',
+			'working_hours-MIN_NUM_FORMS': '0',
+			'working_hours-MAX_NUM_FORMS': '7',
+		})
+		payload.update(overrides)
+		return payload
+
+	def test_owner_gets_the_edit_page_with_current_values(self):
+		self.client.force_login(self.owner)
+
+		response = self.client.get(self.url)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'gyms/edit.html')
+		self.assertContains(response, f'value="{VALID_GYM["name"]}"')
+		self.assertContains(response, f'value="{VALID_GYM["phone"]}"')
+		self.assertContains(response, VALID_GYM['address'])
+		# The paste-box is seeded from the stored pin, not left empty.
+		self.assertContains(response, 'value="35.7219, 51.389"')
+		# All seven existing rows come back editable, no empty extras.
+		self.assertEqual(len(response.context['hours_formset'].forms), 7)
+		self.assertContains(response, 'name="working_hours-TOTAL_FORMS"')
+
+	def test_panel_links_to_the_edit_page(self):
+		self.client.force_login(self.owner)
+
+		response = self.client.get(reverse('gyms:panel'))
+
+		self.assertContains(response, 'ویرایش اطلاعات باشگاه')
+		self.assertContains(response, self.url)
+
+	def test_owner_saves_contact_details_without_touching_status_or_owner(self):
+		self.client.force_login(self.owner)
+		payload = form_payload(
+			**self.hours_payload(),
+			name='باشگاه تاتامی نو',
+			phone='02188776655',
+			address='تهران، خیابان انقلاب، پلاک ۹',
+			location='35.700000,51.400000',
+			# Team-owned columns, posted on purpose: the form must ignore them.
+			status=Gym.Status.ACTIVE,
+			owner='',
+			created_by='',
+		)
+
+		response = self.client.post(self.url, payload, follow=True)
+
+		self.assertEqual(response.redirect_chain, [(reverse('gyms:panel'), 302)])
+		self.assertContains(response, 'ذخیره شد')
+		self.gym.refresh_from_db()
+		self.assertEqual(self.gym.name, 'باشگاه تاتامی نو')
+		self.assertEqual(self.gym.phone, '02188776655')
+		self.assertEqual(self.gym.address, 'تهران، خیابان انقلاب، پلاک ۹')
+		self.assertEqual(self.gym.latitude, Decimal('35.700000'))
+		self.assertEqual(self.gym.longitude, Decimal('51.400000'))
+		self.assertEqual(self.gym.status, Gym.Status.PENDING)
+		self.assertEqual(self.gym.owner, self.owner)
+		self.assertEqual(self.gym.created_by, self.owner)
+
+	def test_invalid_phone_is_rejected_and_changes_nothing(self):
+		self.client.force_login(self.owner)
+		payload = form_payload(**self.hours_payload(), phone='12345')
+
+		response = self.client.post(self.url, payload)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertIn('phone', response.context['form'].errors)
+		self.assertContains(response, 'شمارهٔ باشگاه')
+		self.gym.refresh_from_db()
+		self.assertEqual(self.gym.phone, VALID_GYM['phone'])
+		self.assertEqual(self.gym.name, VALID_GYM['name'])
+
+	def test_owner_saves_new_working_hours(self):
+		self.client.force_login(self.owner)
+		payload = form_payload(**self.hours_payload())
+		payload['working_hours-0-opens'] = '08:30'
+		payload['working_hours-0-closes'] = '21:00'
+
+		response = self.client.post(self.url, payload)
+
+		self.assertRedirects(response, reverse('gyms:panel'))
+		saturday = self.gym.working_hours.get(day=GymWorkingHour.Day.SATURDAY)
+		self.assertEqual(saturday.opens, time(8, 30))
+		self.assertEqual(saturday.closes, time(21, 0))
+		friday = self.gym.working_hours.get(day=GymWorkingHour.Day.FRIDAY)
+		self.assertTrue(friday.is_closed)
+
+	def test_duplicate_day_in_the_formset_is_rejected(self):
+		self.client.force_login(self.owner)
+		payload = form_payload(**self.hours_payload(), name='باشگاه جعلی')
+		# Sunday's row claims Saturday's day as well.
+		payload['working_hours-1-day'] = '0'
+
+		response = self.client.post(self.url, payload)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertFalse(response.context['hours_formset'].is_valid())
+		# Django's formset unique check runs before the formset's own
+		# duplicate-day rule and poisons the second row, which
+		# short-circuits that rule, so the page carries Django's Persian
+		# duplicate messages: one formset-wide, one on the bad row.
+		self.assertContains(response, 'لطفا محتوی تکراری برای day را اصلاح کنید.')
+		self.assertContains(response, 'لطفا مقدار تکراری را اصلاح کنید.')
+		# Neither half of the page was saved: the club form is valid on its
+		# own, so this also proves the two saves travel together.
+		self.gym.refresh_from_db()
+		self.assertEqual(self.gym.name, VALID_GYM['name'])
+		saturday = self.gym.working_hours.get(day=GymWorkingHour.Day.SATURDAY)
+		self.assertEqual(saturday.opens, time(9, 0))
+		sunday = self.gym.working_hours.get(day=GymWorkingHour.Day.SUNDAY)
+		self.assertEqual(sunday.day, GymWorkingHour.Day.SUNDAY)
+		self.assertEqual(sunday.opens, time(9, 0))
+
+	def test_a_non_gym_user_gets_403(self):
+		self.client.force_login(self.student)
+
+		self.assertEqual(self.client.get(self.url).status_code, 403)
+		self.assertEqual(self.client.post(self.url, form_payload()).status_code, 403)
+
+	def test_gym_role_without_a_club_is_sent_to_create(self):
+		rookie = make_user('09120000052', role=get_user_model().Role.GYM)
+		self.client.force_login(rookie)
+
+		self.assertRedirects(self.client.get(self.url), reverse('gyms:create'))
+
+	def test_guest_is_sent_to_login_with_next(self):
+		response = self.client.get(self.url)
+
+		self.assertRedirects(
+			response,
+			f"{reverse('phone_auth:login')}?next={self.url}",
+		)
 
 
 class CoachRosterTests(TestCase):
@@ -535,12 +701,12 @@ class GymPublicPagesTests(TestCase):
 		self.assertContains(response, 'باشگاه تاتامی')
 		self.assertContains(response, VALID_GYM['address'])
 		self.assertContains(response, persian_digits(VALID_GYM['phone']))
-		# Coordinates stay in English digits, padding stripped; the map is
-		# a Neshan tile behind our own route plus the nshn.ir deep link.
+		# Coordinates stay in English digits, padding stripped; there is no
+		# embedded map — the page links out to Neshan with those coordinates.
 		self.assertContains(response, '35.7219, 51.389')
-		self.assertContains(response, reverse('gyms:map_image', args=[self.active.pk]))
 		self.assertContains(response, 'nshn.ir/?lat=')
 		self.assertNotContains(response, 'google.com/maps')
+		self.assertNotContains(response, 'openstreetmap.org')
 		self.assertContains(response, 'شنبه')
 		self.assertContains(response, 'تعطیل')
 		self.assertContains(response, 'اطلاعات تماس')
@@ -609,12 +775,11 @@ class AccountHubTests(TestCase):
 
 
 class GeocodingTests(TestCase):
-	"""The server-side Neshan client (PRD item 6, map/geolocation APIs).
+	"""The server-side Neshan client (PRD item 6, geolocation APIs).
 
 	Network is always mocked: no test may reach the real service. The
-	Service Key rides in the `Api-Key` header on the JSON calls; the
-	static-map endpoint's contract puts it in the query string instead,
-	which is why that URL must only ever be used server-side.
+	Service Key rides in the `Api-Key` header on both JSON calls, so it
+	can never leak into a URL or a log line.
 	"""
 
 	def test_missing_key_fails_clearly_instead_of_calling_the_network(self):
@@ -716,65 +881,47 @@ class GeocodingTests(TestCase):
 
 		self.assertIn('ممکن نشد', str(caught.exception))
 
-	@override_settings(NESHAN_API_KEY='')
-	@patch('gyms.geocoding.urlopen')
-	def test_static_map_requires_the_key_before_touching_the_network(self, network):
-		with self.assertRaises(GeocodingError) as caught:
-			fetch_static_map('35.721900', '51.389000')
 
-		self.assertIn('NESHAN_API_KEY', str(caught.exception))
-		network.assert_not_called()
+class GymLocationLinkTests(TestCase):
+	"""The club's location block: coordinates plus an outbound Neshan link.
 
-	@override_settings(NESHAN_API_KEY='service-key')
-	@patch('gyms.geocoding.urlopen')
-	def test_static_map_rejects_a_non_image_answer(self, network):
-		network.return_value.read.return_value = b'{"status":"OK"}'
-		network.return_value.headers.get_content_type.return_value = 'application/json'
-
-		with self.assertRaises(GeocodingError) as caught:
-			fetch_static_map('35.721900', '51.389000')
-
-		self.assertIn('تصویر', str(caught.exception))
-
-	@override_settings(NESHAN_API_KEY='service-key')
-	@patch('gyms.geocoding.urlopen')
-	def test_static_map_returns_the_image_bytes_and_type(self, network):
-		network.return_value.read.return_value = b'PNG-BYTES'
-		network.return_value.headers.get_content_type.return_value = 'image/webp'
-
-		body, content_type = fetch_static_map('35.721900', '51.389000')
-
-		self.assertEqual(body, b'PNG-BYTES')
-		self.assertEqual(content_type, 'image/webp')
-		upstream = network.call_args.args[0]
-		self.assertIn('/v5/static', upstream.full_url)
-		self.assertIn('latitude=35.721900', upstream.full_url)
-		self.assertIn('marker=', upstream.full_url)
-		self.assertGreater(network.call_args.kwargs['timeout'], 0)
-
-
-class GymMapImageTests(TestCase):
-	"""The Neshan static-map proxy at `/gyms/<id>/map/` (public detail +
-	owner panel). Network always mocked: the upstream URL carries the
-	Service Key, so the browser must only ever see our own route."""
+	There is no embedded or proxied map — the third-party iframe and the
+	`/gyms/<id>/map/` proxy were dropped in favour of a deep link, so these
+	tests police the link itself and the absence of any map embed.
+	"""
 
 	def setUp(self):
-		cache.clear()
 		self.owner = make_user('09120000040', role=get_user_model().Role.GYM)
-		self.other_owner = make_user('09120000041', role=get_user_model().Role.GYM)
 		self.active = create_gym(
 			owner=self.owner,
 			created_by=self.owner,
 			status=Gym.Status.ACTIVE,
 			**VALID_GYM,
 		)
-		self.pending = create_gym(
-			owner=self.other_owner,
-			created_by=self.other_owner,
-			status=Gym.Status.PENDING,
-			**{**VALID_GYM, 'name': 'باشگاه در انتظار', 'phone': '02199887766'},
-		)
-		self.without_pin = create_gym(
+
+	def test_detail_links_out_to_neshan_with_the_coordinates(self):
+		response = self.client.get(reverse('gyms:detail', args=[self.active.pk]))
+
+		self.assertContains(response, 'nshn.ir/?lat=35.721900')
+		self.assertContains(response, 'lng=51.389000')
+		self.assertContains(response, 'مسیریابی با نشان')
+
+	def test_detail_embeds_no_third_party_map(self):
+		response = self.client.get(reverse('gyms:detail', args=[self.active.pk]))
+
+		self.assertNotContains(response, 'openstreetmap.org')
+		self.assertNotContains(response, '<iframe')
+
+	def test_panel_links_out_to_neshan_with_the_coordinates(self):
+		self.client.force_login(self.owner)
+
+		response = self.client.get(reverse('gyms:panel'))
+
+		self.assertContains(response, 'nshn.ir/?lat=35.721900')
+		self.assertNotContains(response, '<iframe')
+
+	def test_club_without_a_pin_still_renders_the_empty_state(self):
+		gym = create_gym(
 			status=Gym.Status.ACTIVE,
 			**{
 				**VALID_GYM,
@@ -785,88 +932,55 @@ class GymMapImageTests(TestCase):
 			},
 		)
 
-	@staticmethod
-	def _serve_tile(network, body=b'NESAHN-TILE'):
-		network.return_value.read.return_value = body
-		network.return_value.headers.get_content_type.return_value = 'image/webp'
-
-	@override_settings(NESHAN_API_KEY='service-key')
-	@patch('gyms.geocoding.urlopen')
-	def test_map_image_serves_the_neshan_tile(self, network):
-		self._serve_tile(network)
-
-		response = self.client.get(reverse('gyms:map_image', args=[self.active.pk]))
+		response = self.client.get(reverse('gyms:detail', args=[gym.pk]))
 
 		self.assertEqual(response.status_code, 200)
-		self.assertEqual(response['Content-Type'], 'image/webp')
-		self.assertEqual(response.content, b'NESAHN-TILE')
-		upstream = network.call_args.args[0]
-		self.assertIn('/v5/static', upstream.full_url)
-		self.assertIn('latitude=35.721900', upstream.full_url)
-		self.assertIn('longitude=51.389000', upstream.full_url)
-		self.assertIn('marker=', upstream.full_url)
+		self.assertContains(response, 'موقعیت جغرافیایی این باشگاه هنوز ثبت نشده است')
+		self.assertNotContains(response, 'nshn.ir/')
 
-	@override_settings(NESHAN_API_KEY='service-key')
-	@patch('gyms.geocoding.urlopen')
-	def test_one_pin_is_fetched_once_and_reused(self, network):
-		self._serve_tile(network)
-		url = reverse('gyms:map_image', args=[self.active.pk])
 
-		first = self.client.get(url)
-		second = self.client.get(url)
+class GymCompletionSectionTests(TestCase):
+	"""The club share of the profile-completion percentage (spec P-B02).
 
-		self.assertEqual(first.status_code, 200)
-		self.assertEqual(second.status_code, 200)
-		self.assertEqual(second.content, b'NESAHN-TILE')
-		network.assert_called_once()
+	`accounts` cannot import `gyms`, so the section is registered from
+	`GymsConfig.ready()`; these tests pin both the arithmetic and the
+	registration itself.
+	"""
 
-	def test_club_without_a_pin_has_no_map(self):
-		response = self.client.get(reverse('gyms:map_image', args=[self.without_pin.pk]))
+	def test_a_gym_role_account_without_a_club_scores_zero(self):
+		owner = make_user('09120000060', role=get_user_model().Role.GYM)
 
-		self.assertEqual(response.status_code, 404)
+		self.assertEqual(gym_section(owner), (0, 5))
 
-	@override_settings(NESHAN_API_KEY='service-key')
-	@patch('gyms.geocoding.urlopen')
-	def test_pending_club_tile_is_for_the_owner_only(self, network):
-		self._serve_tile(network)
-		url = reverse('gyms:map_image', args=[self.pending.pk])
+	def test_a_fully_configured_club_scores_full(self):
+		owner = make_user('09120000061', role=get_user_model().Role.GYM)
+		create_gym(
+			owner=owner,
+			created_by=owner,
+			status=Gym.Status.ACTIVE,
+			**VALID_GYM,
+		)
 
-		anonymous = self.client.get(url)
-		self.assertEqual(anonymous.status_code, 404)
+		# `create_gym` seeds six open days, so hours count too.
+		self.assertEqual(gym_section(owner), (5, 5))
 
-		self.client.force_login(self.owner)
-		stranger = self.client.get(url)
-		self.assertEqual(stranger.status_code, 404)
-		network.assert_not_called()
+	def test_missing_pin_and_closed_hours_are_not_counted(self):
+		owner = make_user('09120000062', role=get_user_model().Role.GYM)
+		gym = create_gym(
+			owner=owner,
+			created_by=owner,
+			status=Gym.Status.ACTIVE,
+			**{**VALID_GYM, 'latitude': None, 'longitude': None},
+		)
+		gym.working_hours.update(is_closed=True, opens=None, closes=None)
 
-		self.client.force_login(self.other_owner)
-		owner = self.client.get(url)
-		self.assertEqual(owner.status_code, 200)
-		network.assert_called_once()
+		# Name, phone and address only: no pin, no open day left.
+		self.assertEqual(gym_section(owner), (3, 5))
 
-	@override_settings(NESHAN_API_KEY='service-key')
-	@patch('gyms.geocoding.urlopen')
-	def test_service_failure_answers_503_and_is_not_cached(self, network):
-		network.side_effect = URLError('connection refused')
-		url = reverse('gyms:map_image', args=[self.active.pk])
+	def test_the_section_is_registered_under_the_gym_role(self):
+		owner = make_user('09120000063', role=get_user_model().Role.GYM)
 
-		first = self.client.get(url)
-		second = self.client.get(url)
+		rows = {label: (earned, total) for label, earned, total in breakdown(owner)}
 
-		self.assertEqual(first.status_code, 503)
-		self.assertEqual(second.status_code, 503)
-		self.assertEqual(network.call_count, 2)
-
-	def test_detail_page_embeds_the_neshan_map(self):
-		response = self.client.get(reverse('gyms:detail', args=[self.active.pk]))
-
-		self.assertContains(response, 'neshan.org')
-		self.assertContains(response, 'nshn.ir/?lat=')
-		self.assertNotContains(response, 'google.com/maps')
-
-	def test_panel_embeds_the_owner_club_map(self):
-		self.client.force_login(self.owner)
-
-		response = self.client.get(reverse('gyms:panel'))
-
-		self.assertContains(response, 'neshan.org')
+		self.assertEqual(list(rows), ['اطلاعات پایه', 'اطلاعات باشگاه'])
+		self.assertEqual(rows['اطلاعات باشگاه'], (0, 5))

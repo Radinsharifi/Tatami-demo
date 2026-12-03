@@ -35,6 +35,7 @@ urlpatterns = [
     path('coach/', include('club.coach_urls')),
     path('coach/', include('coaches.coach_urls')),
     path('account/gems/', include('gems.urls')),
+    path('account/profile/', account_views.profile, name='account_profile'),
     path('account/', account_views.account, name='account'),
     path('accounts/', include('accounts.urls')),
     path('auth/', include('accounts.auth_urls')),
