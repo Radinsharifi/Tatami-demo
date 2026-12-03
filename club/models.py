@@ -164,6 +164,16 @@ class Enrollment(models.Model):
 		blank=True,
 		related_name='enrollment',
 	)
+	# Resume pointer, not a completion count: where the student stopped.
+	# Stored here (not in the session) so progress survives logout/login.
+	last_episode = models.ForeignKey(
+		Episode,
+		verbose_name='آخرین جلسه',
+		null=True,
+		blank=True,
+		on_delete=models.SET_NULL,
+		related_name='+',
+	)
 	created_at = jmodels.jDateTimeField('زمان ثبت‌نام', auto_now_add=True)
 
 	class Meta:

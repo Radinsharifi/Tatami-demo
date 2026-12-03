@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from accounts.profile_completion import breakdown, percent
+from accounts.profile_facts import facts
 
 from .models import CoachInvite, CoachPortfolio, CoachStudent
 from .profile_completion import coach_section
@@ -568,3 +569,65 @@ class CoachCompletionSectionTests(TestCase):
 		self.assertEqual(list(rows), ['اطلاعات پایه', 'اطلاعات مربی'])
 		self.assertEqual(rows['اطلاعات مربی'], (0, 10))
 		self.assertEqual(percent(coach), 0)
+
+
+class CoachProfileFactsTests(TestCase):
+	"""The coach and student rows on the profile page (spec P-B03).
+
+	`accounts` may not import `coaches`, so the rows are registered from
+	`CoachesConfig.ready()`; these tests pin what each side sees.
+	"""
+
+	def test_a_coach_without_a_portfolio_has_no_facts(self):
+		coach = _make_user('facts-none', role=get_user_model().Role.COACH)
+
+		self.assertEqual(facts(coach), [])
+
+	def test_a_coach_sees_the_editor_fields_as_rows(self):
+		coach = _make_user('facts-coach', role=get_user_model().Role.COACH)
+		CoachPortfolio.objects.create(
+			user=coach,
+			display_name='مربی آزمون',
+			coaching_level='Advanced',
+			belt='دان ۲',
+			years_experience=7,
+		)
+
+		rows = dict(facts(coach))
+
+		self.assertEqual(rows['وضعیت تأیید'], 'پیش‌نویس')
+		self.assertEqual(rows['سابقهٔ مربیگری'], '7 سال')
+		self.assertEqual(rows['سطح مربیگری'], 'Advanced')
+		self.assertEqual(rows['کمربند و درجه'], 'دان ۲')
+		# No club attached yet: the row is present but honestly empty.
+		self.assertEqual(rows['باشگاه'], '—')
+		self.assertEqual(rows['تعداد هنرجو'], 0)
+
+	def test_a_student_row_names_the_coach_from_the_invite(self):
+		coach = _make_user('facts-link-coach', role=get_user_model().Role.COACH)
+		portfolio = CoachPortfolio.objects.create(
+			user=coach,
+			display_name='مربی دعوت',
+		)
+		student = _make_user('facts-student', role=get_user_model().Role.STUDENT)
+		CoachStudent.objects.create(coach=portfolio, student=student)
+
+		self.assertEqual(facts(student), [('مربی', 'مربی دعوت')])
+
+	def test_the_profile_page_renders_the_coach_rows(self):
+		coach = _make_user('facts-render', role=get_user_model().Role.COACH)
+		CoachPortfolio.objects.create(
+			user=coach,
+			display_name='مربی رندر',
+			years_experience=3,
+		)
+		self.client.force_login(coach)
+
+		response = self.client.get(reverse('account_profile'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'accounts/profile.html')
+		self.assertContains(response, 'اطلاعات نقش')
+		self.assertContains(response, 'سابقهٔ مربیگری')
+		# The value goes through `|persian_digits` before it is rendered.
+		self.assertContains(response, '۳ سال')

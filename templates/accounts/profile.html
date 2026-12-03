@@ -34,6 +34,19 @@
     </ul>
   </section>
 
+  {% if profile_facts %}
+    <section class="coach-status" aria-label="اطلاعات نقش">
+      <div class="status-head">
+        <h2>اطلاعات نقش</h2>
+      </div>
+      <ul>
+        {% for label, value in profile_facts %}
+          <li>{{ label }}: {{ value|persian_digits }}</li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
   <form class="auth-form" method="post" enctype="multipart/form-data">
     {% csrf_token %}
     {% if form.non_field_errors %}<div class="form-errors">{{ form.non_field_errors }}</div>{% endif %}

@@ -11,12 +11,29 @@
     از صفحهٔ هر ارائه‌دهنده درخواست ارتباط ثبت کنید تا تاتامی پلاس پیامک شما را به او برساند.
   </p>
 
+  <form class="shop-filters" method="get" action="{% url 'providers:directory' %}">
+    {% if active_category %}
+      {# The active category rides along, so a search narrows the filter instead of dropping it. #}
+      <input type="hidden" name="category" value="{{ active_category }}">
+    {% endif %}
+    <div class="filter-search">
+      <label for="services-search">جست‌وجو</label>
+      <input id="services-search" type="search" name="q" value="{{ query }}" placeholder="جست‌وجوی متخصص…">
+    </div>
+    <div class="filter-actions">
+      <button class="button button-dark" type="submit">جست‌وجو</button>
+      {% if active_category or query %}
+        <a class="text-link" href="{% url 'providers:directory' %}">حذف فیلترها</a>
+      {% endif %}
+    </div>
+  </form>
+
   {% if categories %}
     <nav class="panel-links" aria-label="دسته‌بندی‌های خدمت">
-      <a class="text-link" href="{% url 'providers:directory' %}">همه</a>
+      <a class="text-link" href="{% url 'providers:directory' %}{% if query %}?q={{ query|urlencode }}{% endif %}">همه</a>
       {% for category in categories %}
         <a class="text-link"
-           href="{% url 'providers:directory' %}?category={{ category.slug|urlencode }}"
+           href="{% url 'providers:directory' %}?category={{ category.slug|urlencode }}{% if query %}&q={{ query|urlencode }}{% endif %}"
            {% if category.slug == active_category %}aria-current="page"{% endif %}>{{ category.name }}</a>
       {% endfor %}
     </nav>

@@ -14,4 +14,5 @@ urlpatterns = [
 	path('episode/<int:pk>/', views.episode_play, name='episode_play'),
 	path('episode/<int:pk>/complete/', views.episode_complete, name='episode_complete'),
 	path('episode/<int:pk>/stream/', views.episode_stream, name='episode_stream'),
+	path('episode/<int:pk>/download/', views.episode_download, name='episode_download'),
 ]

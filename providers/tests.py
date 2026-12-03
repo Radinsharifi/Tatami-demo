@@ -155,6 +155,151 @@ class DirectoryTests(TestCase):
 		self.assertContains(response, orphan.name)
 
 
+class DirectorySearchTests(TestCase):
+	"""`?q=` on the directory: narrows the list, composes with the
+	category filter, and can never surface a deactivated row."""
+
+	def setUp(self):
+		self.category = make_category()
+		self.provider = make_provider(category=self.category)
+		self.other_category = make_category(slug='nutrition', name='تغذیه')
+		self.other_provider = make_provider(
+			category=self.other_category,
+			name='دکتر تغذیه',
+			specialty='رژیم درمانی',
+		)
+
+	def test_search_by_name_returns_that_provider(self):
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'دکتر تغذیه'},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		# Assert on the queryset, not the page: the input echoes `q`, so
+		# the rendered page always contains the searched name anyway.
+		self.assertEqual(list(response.context['providers']), [self.other_provider])
+		self.assertNotContains(response, self.provider.name)
+
+	def test_non_matching_search_shows_the_empty_state_not_a_404(self):
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'طب سنتی'},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'هنوز ارائه‌دهندهٔ فعالی ثبت نشده است.')
+
+	def test_search_and_category_filters_narrow_together(self):
+		# `q` alone matches both doctors…
+		both = self.client.get(reverse('providers:directory'), {'q': 'دکتر'})
+
+		self.assertContains(both, self.provider.name)
+		self.assertContains(both, self.other_provider.name)
+
+		# …and the category filter then cuts the result down to one.
+		narrowed = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'دکتر', 'category': self.other_category.slug},
+		)
+
+		self.assertContains(narrowed, self.other_provider.name)
+		self.assertNotContains(narrowed, self.provider.name)
+
+	def test_unknown_category_shows_the_empty_state_even_with_a_search(self):
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'دکتر', 'category': 'no-such-category'},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'هنوز ارائه‌دهندهٔ فعالی ثبت نشده است.')
+		self.assertNotContains(response, self.provider.name)
+
+	def test_a_deactivated_provider_never_appears_via_search(self):
+		self.other_provider.is_active = False
+		self.other_provider.save()
+
+		# A `q` that matches the deactivated row by its exact name: the
+		# queryset must come back empty even though the input echoes the
+		# name back into the page.
+		by_name = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'دکتر تغذیه'},
+		)
+
+		self.assertEqual(by_name.status_code, 200)
+		self.assertEqual(list(by_name.context['providers']), [])
+
+		# A term the echo cannot fake on the page: nothing rendered may
+		# be the deactivated row, only the empty state.
+		by_part = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'تغذیه'},
+		)
+
+		self.assertEqual(by_part.status_code, 200)
+		self.assertNotContains(by_part, self.other_provider.name)
+		self.assertContains(by_part, 'هنوز ارائه‌دهندهٔ فعالی ثبت نشده است.')
+
+	def test_whitespace_only_search_behaves_like_no_search(self):
+		response = self.client.get(reverse('providers:directory'), {'q': '   '})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.context['query'], '')
+		self.assertContains(response, self.provider.name)
+		self.assertContains(response, self.other_provider.name)
+
+	def test_an_over_long_search_is_ignored_like_no_search(self):
+		# Past the 100-char cap the term is dropped outright, so the
+		# full list comes back instead of a bounded `LIKE` on a giant
+		# pattern (and never an error).
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'q': 'طب سنتی نیست ' * 12},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.context['query'], '')
+		self.assertContains(response, self.provider.name)
+		self.assertContains(response, self.other_provider.name)
+
+	def test_search_matches_the_other_public_fields_too(self):
+		provider = make_provider(
+			category=make_category(slug='physio', name='فیزیوتراپی'),
+			name='مرکز توانبخشی',
+			specialty='بازیابی حرکتی',
+			short_description='',
+			address='تهران، خیابان ولیعصر، پلاک ۱۰',
+			description='بازیابی پس از عمل جراحی زانو',
+		)
+
+		for term in ('توانبخشی', 'بازیابی حرکتی', 'ولیعصر', 'جراحی', 'فیزیوتراپی'):
+			with self.subTest(term=term):
+				response = self.client.get(reverse('providers:directory'), {'q': term})
+
+				self.assertContains(response, provider.name)
+				# None of these terms reaches either of the other rows.
+				self.assertNotContains(response, self.provider.name)
+				self.assertNotContains(response, self.other_provider.name)
+
+	def test_the_search_input_renders_and_repopulates_the_submitted_query(self):
+		response = self.client.get(reverse('providers:directory'), {'q': 'دکتر'})
+
+		self.assertContains(response, 'type="search"')
+		self.assertContains(response, 'name="q" value="دکتر"')
+		self.assertEqual(response.context['query'], 'دکتر')
+
+	def test_the_search_form_keeps_the_active_category(self):
+		response = self.client.get(
+			reverse('providers:directory'),
+			{'category': self.category.slug, 'q': 'دکتر'},
+		)
+
+		self.assertContains(response, f'name="category" value="{self.category.slug}"')
+		self.assertContains(response, 'name="q" value="دکتر"')
+
+
 class DetailTests(TestCase):
 	def setUp(self):
 		self.provider = make_provider()

@@ -13,12 +13,13 @@ from django.urls import reverse
 # Test-only import: the roster panel links coach accounts, so the fixtures
 # need real portfolios. Production code in `gyms` never imports `coaches`.
 from accounts.profile_completion import breakdown
+from accounts.profile_facts import facts
 
 from coaches.models import CoachPortfolio
 from coaches.templatetags.persian import persian_digits
 
 from .geocoding import GeocodingError, geocode, reverse_geocode
-from .models import Gym, GymCoachPlaceholder, GymWorkingHour
+from .models import Gym, GymCoachPlaceholder, GymStudent, GymWorkingHour
 from .profile_completion import gym_section
 from .services import create_gym, ensure_working_hours
 
@@ -984,3 +985,67 @@ class GymCompletionSectionTests(TestCase):
 
 		self.assertEqual(list(rows), ['اطلاعات پایه', 'اطلاعات باشگاه'])
 		self.assertEqual(rows['اطلاعات باشگاه'], (0, 5))
+
+
+class GymProfileFactsTests(TestCase):
+	"""The club and student rows on the profile page (spec P-B03).
+
+	`accounts` may not import `gyms`, so the rows are registered from
+	`GymsConfig.ready()`; these tests pin what an owner and a member see.
+	"""
+
+	def test_an_owner_without_a_club_has_no_facts(self):
+		owner = make_user('09120000070', role=get_user_model().Role.GYM)
+
+		self.assertEqual(facts(owner), [])
+
+	def test_an_owner_sees_the_club_rows(self):
+		owner = make_user('09120000071', role=get_user_model().Role.GYM)
+		create_gym(
+			owner=owner,
+			created_by=owner,
+			status=Gym.Status.ACTIVE,
+			**VALID_GYM,
+		)
+
+		rows = dict(facts(owner))
+
+		self.assertEqual(rows['تلفن باشگاه'], VALID_GYM['phone'])
+		self.assertEqual(rows['نشانی'], VALID_GYM['address'])
+		self.assertEqual(rows['موقعیت'], '35.721900, 51.389000')
+		# `create_gym` seeds six open days and Friday closed.
+		self.assertEqual(rows['ساعات کاری'], '6 روز باز')
+		self.assertEqual(rows['تعداد مربیان'], 0)
+		self.assertEqual(rows['تعداد هنرجویان'], 0)
+
+	def test_a_member_sees_the_club_name(self):
+		owner = make_user('09120000072', role=get_user_model().Role.GYM)
+		gym = create_gym(
+			owner=owner,
+			created_by=owner,
+			status=Gym.Status.ACTIVE,
+			**VALID_GYM,
+		)
+		student = make_user('09120000073')
+
+		GymStudent.objects.create(gym=gym, student=student)
+
+		self.assertEqual(facts(student), [('باشگاه', VALID_GYM['name'])])
+
+	def test_the_profile_page_renders_the_club_rows(self):
+		owner = make_user('09120000074', role=get_user_model().Role.GYM)
+		create_gym(
+			owner=owner,
+			created_by=owner,
+			status=Gym.Status.ACTIVE,
+			**VALID_GYM,
+		)
+		self.client.force_login(owner)
+
+		response = self.client.get(reverse('account_profile'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'accounts/profile.html')
+		self.assertContains(response, 'اطلاعات نقش')
+		self.assertContains(response, 'تعداد مربیان')
+		self.assertContains(response, '۶ روز باز')

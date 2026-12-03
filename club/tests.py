@@ -2,8 +2,11 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils.http import parse_header_parameters
 
 from coaches.models import CoachPortfolio
 from orders.models import Payment
@@ -172,6 +175,188 @@ class EpisodeAccessTests(ClubTestCase):
 	def test_a_video_file_has_no_public_url(self):
 		with self.assertRaises(ValueError):
 			self.paid_episode.video_file.url
+
+
+class EpisodeDownloadTests(ClubTestCase):
+	def test_an_enrolled_student_downloads_with_an_attachment_header(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+
+		response = self.client.get(reverse('club:episode_download', args=[self.paid_episode.pk]))
+		# Closed before the file is deleted in cleanup; Windows locks open files.
+		self.addCleanup(response.close)
+
+		self.assertEqual(response.status_code, 200)
+		disposition = response.headers['Content-Disposition']
+		self.assertTrue(disposition.startswith('attachment;'))
+		self.assertIn(f'filename="episode-{self.paid_episode.pk}.mp4"', disposition)
+		self.assertIn("filename*=UTF-8''", disposition)
+		self.assertEqual(b''.join(response.streaming_content), b'fake-mp4-bytes')
+
+	def test_a_user_without_an_enrollment_is_refused_on_a_paid_episode(self):
+		self.client.force_login(self.student)
+
+		response = self.client.get(reverse('club:episode_download', args=[self.paid_episode.pk]))
+
+		self.assertEqual(response.status_code, 403)
+
+	def test_a_guest_gets_exactly_the_streaming_status(self):
+		stream = self.client.get(reverse('club:episode_stream', args=[self.paid_episode.pk]))
+		download = self.client.get(reverse('club:episode_download', args=[self.paid_episode.pk]))
+
+		self.assertEqual(stream.status_code, 403)
+		self.assertEqual(download.status_code, stream.status_code)
+
+	def test_a_free_episode_is_downloadable_by_a_guest(self):
+		response = self.client.get(reverse('club:episode_download', args=[self.free_episode.pk]))
+		self.addCleanup(response.close)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertIn('attachment', response.headers['Content-Disposition'])
+
+	def test_an_unpublished_course_is_not_downloadable(self):
+		self.course.status = Course.Status.PENDING_REVIEW
+		self.course.save(update_fields=['status'])
+
+		response = self.client.get(reverse('club:episode_download', args=[self.free_episode.pk]))
+
+		self.assertEqual(response.status_code, 404)
+
+	def test_a_missing_file_is_a_persian_message_not_a_500(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+		# The row keeps its file name; only the bytes vanish from the storage.
+		self.paid_episode.video_file.storage.delete(self.paid_episode.video_file.name)
+
+		response = self.client.get(reverse('club:episode_download', args=[self.paid_episode.pk]))
+
+		# Handled: back to the player page, never an unhandled exception.
+		self.assertEqual(response.status_code, 302)
+		self.assertEqual(response['Location'], reverse('club:episode_play', args=[self.paid_episode.pk]))
+		followed = self.client.get(response['Location'])
+		self.assertEqual(followed.status_code, 200)
+		self.assertContains(followed, 'فایل ویدیوی این قسمت در دسترس نیست')
+
+	def test_a_persian_title_cannot_break_the_header(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+		self.paid_episode.title = 'قسمت "ویژه"\nپایان'
+		self.paid_episode.save(update_fields=['title'])
+
+		response = self.client.get(reverse('club:episode_download', args=[self.paid_episode.pk]))
+		self.addCleanup(response.close)
+
+		self.assertEqual(response.status_code, 200)
+		header = response.headers['Content-Disposition']
+		# No raw quote or newline can leak out of the percent-encoded name.
+		self.assertNotIn('\n', header)
+		self.assertNotIn('\r', header)
+		self.assertIn(f'filename="episode-{self.paid_episode.pk}.mp4"', header)
+		# The header still parses and the real (decoded) title survives.
+		_main, params = parse_header_parameters(header)
+		self.assertEqual(params['filename'], 'قسمت "ویژه"پایان.mp4')
+
+	@override_settings(USE_X_ACCEL_REDIRECT=True)
+	def test_the_x_accel_handoff_keeps_the_download_header(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+
+		response = self.client.get(reverse('club:episode_download', args=[self.paid_episode.pk]))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(
+			response['X-Accel-Redirect'],
+			f'/protected/{self.paid_episode.video_file.name}',
+		)
+		self.assertTrue(response.headers['Content-Disposition'].startswith('attachment;'))
+
+
+class EpisodeResumeTests(ClubTestCase):
+	def watch(self, episode):
+		"""Play an episode as whoever is signed in right now."""
+		return self.client.get(reverse('club:episode_play', args=[episode.pk]))
+
+	def enrollment(self):
+		return Enrollment.objects.get(user=self.student, course=self.course)
+
+	def test_watching_an_episode_records_it_as_the_last_episode(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+
+		response = self.watch(self.paid_episode)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(self.enrollment().last_episode_id, self.paid_episode.pk)
+
+	def test_progress_survives_logout_and_login(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+		self.watch(self.paid_episode)
+
+		self.client.logout()
+		self.client.force_login(self.student)
+
+		# A fresh row read from the database, not session state.
+		self.assertEqual(self.enrollment().last_episode_id, self.paid_episode.pk)
+		response = self.client.get(reverse('club:course_detail', args=[self.course.slug]))
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.context['resume_episode'], self.paid_episode)
+		self.assertContains(response, 'ادامهٔ تماشا')
+
+	def test_a_guest_is_never_recorded_and_never_enrolled(self):
+		response = self.watch(self.free_episode)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(Enrollment.objects.count(), 0)
+
+	def test_a_viewer_without_an_enrollment_is_never_recorded(self):
+		self.client.force_login(self.student)
+
+		self.watch(self.free_episode)
+
+		self.assertEqual(Enrollment.objects.count(), 0)
+
+	def test_replaying_the_same_episode_does_not_write_again(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+
+		with CaptureQueriesContext(connection) as first_watch:
+			self.watch(self.paid_episode)
+		writes = [
+			query['sql'] for query in first_watch.captured_queries
+			if 'UPDATE' in query['sql'] and 'club_enrollment' in query['sql']
+		]
+		self.assertEqual(len(writes), 1)
+		self.assertIn('last_episode_id', writes[0])
+
+		with CaptureQueriesContext(connection) as second_watch:
+			response = self.watch(self.paid_episode)
+
+		self.assertEqual(response.status_code, 200)
+		writes = [
+			query['sql'] for query in second_watch.captured_queries
+			if 'UPDATE' in query['sql'] and 'club_enrollment' in query['sql']
+		]
+		self.assertEqual(writes, [])
+		# One enrollment row, unchanged by the repeat viewing.
+		self.assertEqual(Enrollment.objects.filter(user=self.student).count(), 1)
+		self.assertEqual(self.enrollment().last_episode_id, self.paid_episode.pk)
+
+	def test_completing_an_episode_records_it_as_the_last_episode(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		self.client.force_login(self.student)
+
+		response = self.client.post(reverse('club:episode_complete', args=[self.paid_episode.pk]))
+
+		self.assertRedirects(response, reverse('club:episode_play', args=[self.paid_episode.pk]))
+		self.assertEqual(self.enrollment().last_episode_id, self.paid_episode.pk)
+
+	def test_course_detail_offers_no_resume_without_progress(self):
+		response = self.client.get(reverse('club:course_detail', args=[self.course.slug]))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertIsNone(response.context['resume_episode'])
+		self.assertNotContains(response, 'ادامهٔ تماشا')
 
 
 class CoursePurchaseTests(ClubTestCase):

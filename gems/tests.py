@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -296,6 +297,24 @@ class GemPageTests(TestCase):
 		self.assertContains(self.client.get(reverse('home')), 'gem-chip')
 		self.assertContains(self.client.get(reverse('home')), '۵۰ جم')
 
+	def test_the_awarded_balance_agrees_across_the_hub_and_the_history_page(self):
+		# Acceptance for «موجودی هدر، کیف پول و پروفایل برابر باشد»: the cached
+		# column, the account hub context (`gem_balance`) and the ledger sum
+		# shown by `/account/gems/` (`balance`) must be the same number.
+		award(self.user, GemReason.PROFILE_COMPLETE)
+		self.client.force_login(self.user)
+		self.user.refresh_from_db()
+
+		hub = self.client.get(reverse('account'))
+		history = self.client.get(reverse('gems:history'))
+
+		self.assertEqual(self.user.gem_balance, 50)
+		self.assertEqual(self.user.gem_balance, balance_of(self.user))
+		self.assertEqual(hub.context['gem_balance'], self.user.gem_balance)
+		self.assertEqual(history.context['balance'], self.user.gem_balance)
+		self.assertContains(hub, '۵۰ جم')
+		self.assertContains(history, '۵۰ جم')
+
 
 class InviteRewardTests(TestCase):
 	def setUp(self):
@@ -378,3 +397,170 @@ class InviteRewardTests(TestCase):
 			GemTransaction.objects.filter(reason__in=[GemReason.INVITE_STUDENT, GemReason.INVITE_COACH]).count(),
 			2,
 		)
+
+
+class GemAdjustmentAdminTests(TestCase):
+	"""G-B03: the admin's permitted, reasoned, audited correction path."""
+
+	def setUp(self):
+		self.target = make_user('adjust-target')
+		self.adjuster = make_user('adjust-staff', is_staff=True)
+		self.adjuster.user_permissions.add(Permission.objects.get(codename='can_adjust_gems'))
+		GemRule.objects.update_or_create(
+			reason=GemReason.PROFILE_COMPLETE,
+			defaults={'amount': 50, 'is_percentage': False, 'daily_limit': 0, 'is_active': True},
+		)
+
+	def post_adjustment(self, **overrides):
+		data = {
+			'user': str(self.target.pk),
+			'amount': '-15',
+			'reason': GemReason.MANUAL,
+			'note': 'بازگشت جم پس از لغو سفارش',
+			'_save': 'ذخیره',
+		}
+		data.update(overrides)
+		return self.client.post(reverse('admin:gems_gemtransaction_add'), data)
+
+	def test_the_add_form_offers_only_the_four_adjustment_inputs(self):
+		self.client.force_login(self.adjuster)
+
+		response = self.client.get(reverse('admin:gems_gemtransaction_add'))
+
+		self.assertEqual(response.status_code, 200)
+		for field_id in ('id_user', 'id_amount', 'id_reason', 'id_note'):
+			self.assertContains(response, field_id)
+		# Ledger metadata is stamped by `save_model`, never typed in.
+		self.assertNotContains(response, 'id_ref_type')
+		self.assertNotContains(response, 'id_created_by')
+
+	def test_an_adjustment_appends_an_audited_row_and_resyncs_the_balance(self):
+		award(self.target, GemReason.PROFILE_COMPLETE)
+		self.client.force_login(self.adjuster)
+
+		response = self.post_adjustment()
+
+		self.assertEqual(response.status_code, 302)
+		entry = GemTransaction.objects.get(reason=GemReason.MANUAL)
+		self.assertEqual(entry.amount, -15)
+		self.assertEqual(entry.note, 'بازگشت جم پس از لغو سفارش')
+		self.assertEqual(entry.created_by, self.adjuster)
+		self.assertEqual(entry.ref_type, 'adjustment')
+		self.assertTrue(entry.ref_id)
+		self.target.refresh_from_db()
+		# `recalculate()` kept the cached balance equal to the ledger sum.
+		self.assertEqual(self.target.gem_balance, 35)
+		self.assertEqual(self.target.gem_balance, balance_of(self.target))
+
+	def test_an_adjustment_without_a_reason_is_refused(self):
+		award(self.target, GemReason.PROFILE_COMPLETE)
+		self.client.force_login(self.adjuster)
+
+		response = self.post_adjustment(note='   ')
+
+		self.assertEqual(response.status_code, 200)
+		errors = response.context['adminform'].form.errors
+		self.assertIn('note', errors)
+		self.assertIn('دلیل', str(errors['note']))
+		self.assertFalse(GemTransaction.objects.filter(reason=GemReason.MANUAL).exists())
+
+		empty = self.post_adjustment(note='')
+
+		self.assertEqual(empty.status_code, 200)
+		self.assertIn('note', empty.context['adminform'].form.errors)
+		self.assertFalse(GemTransaction.objects.filter(reason=GemReason.MANUAL).exists())
+		self.target.refresh_from_db()
+		self.assertEqual(self.target.gem_balance, 50)
+
+	def test_a_zero_adjustment_is_refused(self):
+		self.client.force_login(self.adjuster)
+
+		response = self.post_adjustment(amount='0')
+
+		self.assertEqual(response.status_code, 200)
+		errors = response.context['adminform'].form.errors
+		self.assertIn('amount', errors)
+		self.assertIn('صفر', str(errors['amount']))
+		self.assertFalse(GemTransaction.objects.filter(reason=GemReason.MANUAL).exists())
+
+	def test_a_debit_bigger_than_the_balance_is_refused(self):
+		award(self.target, GemReason.PROFILE_COMPLETE)
+		self.client.force_login(self.adjuster)
+
+		response = self.post_adjustment(amount='-51')
+
+		self.assertEqual(response.status_code, 200)
+		errors = response.context['adminform'].form.errors
+		self.assertIn('amount', errors)
+		self.assertIn('جم کافی نیست', str(errors['amount']))
+		self.assertFalse(GemTransaction.objects.filter(reason=GemReason.MANUAL).exists())
+		self.target.refresh_from_db()
+		self.assertEqual(self.target.gem_balance, 50)
+		self.assertEqual(balance_of(self.target), 50)
+
+	def test_a_user_without_the_permission_cannot_add_or_change(self):
+		entry = award(self.target, GemReason.PROFILE_COMPLETE)
+		outsider = make_user('no-perm-staff', is_staff=True)
+		self.client.force_login(outsider)
+
+		self.assertEqual(self.client.get(reverse('admin:gems_gemtransaction_add')).status_code, 403)
+		self.assertEqual(self.post_adjustment().status_code, 403)
+		self.assertEqual(
+			self.client.get(reverse('admin:gems_gemtransaction_change', args=[entry.pk])).status_code,
+			403,
+		)
+
+		# Nothing was written: the ledger still holds only the award.
+		self.assertEqual(GemTransaction.objects.count(), 1)
+		self.target.refresh_from_db()
+		self.assertEqual(self.target.gem_balance, 50)
+
+	def test_stored_rows_are_never_edited_or_deleted(self):
+		entry = award(self.target, GemReason.PROFILE_COMPLETE)
+		self.client.force_login(get_user_model().objects.create_superuser(phone='09120000002'))
+
+		# Django serves the change view *read-only* when view permission is
+		# granted but change is not: the stored row stays inspectable (the
+		# audit trail must be readable) and never editable.
+		change_page = self.client.get(
+			reverse('admin:gems_gemtransaction_change', args=[entry.pk]),
+		)
+		self.assertEqual(change_page.status_code, 200)
+		self.assertNotContains(change_page, 'name="amount"')
+		self.assertNotContains(change_page, 'name="note"')
+		change = self.client.post(
+			reverse('admin:gems_gemtransaction_change', args=[entry.pk]),
+			{
+				'user': str(self.target.pk),
+				'amount': '5',
+				'reason': GemReason.MANUAL,
+				'note': 'دستکاری',
+				'_save': 'ذخیره',
+			},
+		)
+		self.assertEqual(change.status_code, 403)
+		entry.refresh_from_db()
+		self.assertEqual(entry.amount, 50)
+		self.assertEqual(entry.reason, GemReason.PROFILE_COMPLETE)
+		self.assertIsNone(entry.created_by)
+
+		delete = self.client.post(
+			reverse('admin:gems_gemtransaction_delete', args=[entry.pk]),
+			{'post': 'yes'},
+		)
+		self.assertEqual(delete.status_code, 403)
+		self.assertTrue(GemTransaction.objects.filter(pk=entry.pk).exists())
+
+	def test_rows_saved_before_the_audit_fields_still_list(self):
+		# An old row, exactly as written before this change: `created_by` NULL.
+		GemTransaction.objects.create(user=self.target, amount=50, reason=GemReason.PROFILE_COMPLETE)
+		self.client.force_login(self.adjuster)
+
+		response = self.client.get(reverse('admin:gems_gemtransaction_changelist'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'تکمیل پروفایل')
+		self.assertContains(response, GemTransaction._meta.get_field('created_by').verbose_name)
+		self.assertContains(response, GemTransaction._meta.get_field('note').verbose_name)
+		row = response.context['cl'].result_list[0]
+		self.assertIsNone(row.created_by)

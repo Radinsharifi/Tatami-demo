@@ -8,3 +8,4 @@ class GymsConfig(AppConfig):
 
     def ready(self):
         import gyms.profile_completion  # noqa: F401  (registers the completion section)
+        import gyms.profile_facts  # noqa: F401  (registers the profile facts)

@@ -26,6 +26,33 @@ def build_unique_slug(model, source, instance=None):
 	return slug
 
 
+def user_enrollment(user, episode):
+	"""The user's enrollment for this episode's course, or None.
+
+	Fetched once per view: it feeds both `user_can_watch` and the resume
+	pointer, so the access check and the progress write never disagree.
+	Guests have none, which is why they can never be recorded as watching.
+	"""
+	if not getattr(user, 'is_authenticated', False):
+		return None
+	return Enrollment.objects.filter(user=user, course_id=episode.course_id).first()
+
+
+def remember_last_episode(episode, enrollment):
+	"""Point the enrollment at the episode being watched (resume point).
+
+	The value lives on the row, not in the session, so it survives
+	logout/login. `enrollment=None` (guest, free preview, coach, staff)
+	never writes: a preview must not fabricate an enrollment. An unchanged
+	value writes nothing, so re-playing an episode is a read-only no-op,
+	and `update_fields` keeps the write to this single column.
+	"""
+	if enrollment is None or enrollment.last_episode_id == episode.pk:
+		return
+	enrollment.last_episode = episode
+	enrollment.save(update_fields=['last_episode'])
+
+
 def user_can_watch(user, episode, enrolled=None):
 	"""Whether this user may play this episode.
 

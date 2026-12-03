@@ -17,6 +17,7 @@ from PIL import Image
 from .models import OTPCode, SignupLead, StudentProfile
 from .phone import normalize_iranian_phone
 from .profile_completion import breakdown, percent
+from .profile_facts import facts
 from .sms import FakeSMSBackend
 
 
@@ -821,4 +822,37 @@ class UserAdminProfileFieldsTests(TestCase):
 		self.assertContains(response, 'شماره تأییدشده')
 		# OTP proof is readonly, so the admin never gets an input for it.
 		self.assertNotContains(response, 'name="phone_verified"')
+
+
+class ProfileFactsRegistryTests(TestCase):
+	"""The role rows on the profile page (spec P-B03), registry side.
+
+	`accounts` may not import `coaches` or `gyms`, so this module never
+	builds their objects: an unregistered role must simply come back empty
+	and leave the page rendering.
+	"""
+
+	def test_a_student_with_no_links_has_no_facts(self):
+		user = get_user_model().objects.create_user(phone='09120000200')
+
+		self.assertEqual(facts(user), [])
+
+	def test_an_unknown_role_never_crashes_the_registry(self):
+		user = get_user_model().objects.create_user(
+			phone='09120000201',
+			role='not-a-role-yet',
+		)
+
+		self.assertEqual(facts(user), [])
+
+	def test_the_profile_page_carries_the_facts_context(self):
+		user = get_user_model().objects.create_user(phone='09120000202')
+		self.client.force_login(user)
+
+		response = self.client.get(reverse('account_profile'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'accounts/profile.html')
+		self.assertIn('profile_facts', response.context)
+		self.assertEqual(response.context['profile_facts'], [])
 

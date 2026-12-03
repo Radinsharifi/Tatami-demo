@@ -1,3 +1,6 @@
+from pathlib import Path
+from urllib.parse import quote
+
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -14,7 +17,7 @@ from coaches.models import CoachPortfolio
 
 from .forms import CourseFilterForm, CourseForm, EpisodeForm
 from .models import Course, Enrollment, Episode, EpisodeCompletion
-from .services import purchase_course, user_can_watch
+from .services import purchase_course, remember_last_episode, user_can_watch, user_enrollment
 from .signals import episode_completed
 
 # Approved-and-published is what counts as a live public coach page.
@@ -65,8 +68,20 @@ def course_detail(request, slug):
 
 	user = request.user
 	owner = user.is_authenticated and course.coach.user_id == user.id
-	enrolled = user.is_authenticated and Enrollment.objects.filter(user=user, course=course).exists()
+	enrollment = None
+	if user.is_authenticated:
+		enrollment = Enrollment.objects.filter(
+			user=user,
+			course=course,
+		).select_related('last_episode').first()
+	enrolled = enrollment is not None
 	has_full_access = owner or (user.is_authenticated and user.is_staff)
+
+	# Resume only while the saved episode still belongs to this course; a
+	# moved or deleted episode (SET_NULL) simply offers no link.
+	resume_episode = None
+	if enrollment and enrollment.last_episode_id and enrollment.last_episode.course_id == course.pk:
+		resume_episode = enrollment.last_episode
 
 	episodes = list(course.episodes.all())
 	completed_ids = set()
@@ -84,6 +99,7 @@ def course_detail(request, slug):
 		'enrolled': enrolled,
 		'owner': owner,
 		'has_full_access': has_full_access,
+		'resume_episode': resume_episode,
 	})
 
 
@@ -117,9 +133,12 @@ def episode_play(request, pk):
 		pk=pk,
 		course__status=Course.Status.PUBLISHED,
 	)
-	if not user_can_watch(request.user, episode):
+	enrollment = user_enrollment(request.user, episode)
+	if not user_can_watch(request.user, episode, enrolled=enrollment is not None):
 		messages.info(request, 'برای تماشای این قسمت، ابتدا دوره را تهیه کنید.')
 		return redirect(episode.course)
+	# Remember where the student stopped — only ever for a real enrollment.
+	remember_last_episode(episode, enrollment)
 	completed = request.user.is_authenticated and EpisodeCompletion.objects.filter(
 		user=request.user,
 		episode=episode,
@@ -136,8 +155,10 @@ def episode_complete(request, pk):
 		pk=pk,
 		course__status=Course.Status.PUBLISHED,
 	)
-	if not user_can_watch(request.user, episode):
+	enrollment = user_enrollment(request.user, episode)
+	if not user_can_watch(request.user, episode, enrolled=enrollment is not None):
 		raise PermissionDenied
+	remember_last_episode(episode, enrollment)
 
 	completion, created = EpisodeCompletion.objects.get_or_create(
 		user=request.user,
@@ -176,6 +197,75 @@ def episode_stream(request, pk):
 		return response
 
 	return FileResponse(episode.video_file.open('rb'), content_type='video/mp4')
+
+
+def _attachment_header(episode):
+	"""Content-Disposition for a download: ASCII fallback plus the real title.
+
+	The quoted `filename` is built only from the pk and a sanitized extension,
+	so a Persian title containing quotes, slashes or newlines can never break
+	the header; the real name travels percent-encoded in RFC 5987 `filename*`.
+	"""
+	suffix = Path(episode.video_file.name or '').suffix
+	if not (suffix[1:].isascii() and suffix[1:].isalnum() and len(suffix) <= 9):
+		suffix = '.mp4'
+	fallback = f'episode-{episode.pk}{suffix}'
+	# Control characters (newlines!) are never valid inside a header value.
+	title = ''.join(ch for ch in episode.title if ch.isprintable()).strip()
+	real = f'{title}{suffix}' if title else fallback
+	return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(real, safe='')}"
+
+
+def episode_download(request, pk):
+	"""Serve the video as a file download, behind the streaming access check.
+
+	The guards below are the exact ones `episode_stream` uses — a download
+	must never be weaker than streaming — and `Content-Disposition` makes the
+	browser save instead of play. The transfer itself is still handed to
+	Nginx under USE_X_ACCEL_REDIRECT.
+	"""
+	episode = get_object_or_404(
+		Episode.objects.select_related('course', 'course__coach', 'course__coach__user'),
+		pk=pk,
+		course__status=Course.Status.PUBLISHED,
+	)
+	if not user_can_watch(request.user, episode):
+		raise PermissionDenied
+	if not episode.video_file:
+		raise Http404
+
+	# A stored row can outlive its file (bad upload, wiped disk). The spec
+	# wants a friendly Persian message instead of a 500, so every piece of file
+	# IO — including the probe read below — happens inside this try, and
+	# failure redirects back to the player page.
+	stream = None
+	try:
+		# Missing bytes are the same handled failure as unreadable ones.
+		if not episode.video_file.storage.exists(episode.video_file.name):
+			raise FileNotFoundError
+		if settings.USE_X_ACCEL_REDIRECT:
+			response = HttpResponse(content_type='application/octet-stream')
+			response['X-Accel-Redirect'] = f'/protected/{episode.video_file.name}'
+		else:
+			stream = episode.video_file.open('rb')
+			# Probe the read now: a failure here can still become a friendly
+			# redirect, while one after the headers are sent cannot. An empty
+			# file is a broken upload, not a successful download.
+			if not stream.read(1):
+				raise ValueError
+			stream.seek(0)
+			response = FileResponse(stream, content_type='application/octet-stream')
+	except (OSError, ValueError):
+		# Close a half-open handle first; Windows locks files otherwise.
+		if stream is not None:
+			stream.close()
+		messages.error(request, 'فایل ویدیوی این قسمت در دسترس نیست و دانلود ممکن نشد.')
+		return redirect('club:episode_play', pk=episode.pk)
+
+	# FileResponse would default to `inline; filename="<stored name>"`; the
+	# dual-name header replaces it entirely.
+	response['Content-Disposition'] = _attachment_header(episode)
+	return response
 
 
 @login_required

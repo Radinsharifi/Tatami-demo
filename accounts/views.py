@@ -22,6 +22,7 @@ from .forms import (
 )
 from .models import StudentProfile, User
 from .profile_completion import breakdown, percent
+from .profile_facts import facts
 
 
 def register(request):
@@ -328,6 +329,7 @@ def account_profile(request):
 		'owned_gym': owned_gym,
 		'completion_percent': percent(request.user),
 		'completion_rows': breakdown(request.user),
+		'profile_facts': facts(request.user),
 	})
 
 

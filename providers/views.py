@@ -3,6 +3,7 @@ import uuid
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -10,14 +11,21 @@ from .forms import ContactRequestForm
 from .models import Provider, ServiceCategory, ServiceRequest
 from .services import send_request_notification
 
+# Past this length a `q` is ignored outright instead of truncated: the
+# cap exists so a giant query can never become a pathological `LIKE`
+# pattern (SQLite errors past 50 kB), and filtering on a 100-char
+# fragment of a paste accident would match nothing useful anyway.
+MAX_QUERY_LENGTH = 100
+
 
 def directory(request):
 	"""Public list of providers; `is_active` is the only visibility gate.
 
-	The category filter is a plain query parameter (`?category=<slug>`)
-	so an unknown or deactivated category degrades to an empty list
-	instead of a 404 — the taxonomy lives in the database and changes
-	without a deploy.
+	`?category=<slug>` and `?q=` are plain, combinable query parameters:
+	an unknown or deactivated category degrades to an empty list instead
+	of a 404 (the taxonomy lives in the database and changes without a
+	deploy), and a search only ever narrows the same `is_active`
+	queryset — it can never become a way to find a deactivated row.
 	"""
 	categories = ServiceCategory.objects.filter(is_active=True)
 	providers = Provider.objects.filter(is_active=True).select_related('category')
@@ -31,9 +39,30 @@ def directory(request):
 			category__is_active=True,
 		)
 
+	query = (request.GET.get('q') or '').strip()
+	if len(query) > MAX_QUERY_LENGTH:
+		# Behaves like "no search": dropping the whole term beats
+		# filtering on a truncated fragment, and no giant `LIKE` runs.
+		query = ''
+	if query:
+		# Public fields only — never `phone`. `category` is a forward
+		# FK, so the join cannot duplicate rows and no `distinct()` is
+		# needed (unlike the blog's M2M tag join). `icontains` is the
+		# case/RTL-insensitive match: Persian has no case, and SQLite's
+		# `LIKE` already folds ASCII case.
+		providers = providers.filter(
+			Q(name__icontains=query)
+			| Q(specialty__icontains=query)
+			| Q(short_description__icontains=query)
+			| Q(description__icontains=query)
+			| Q(address__icontains=query)
+			| Q(category__name__icontains=query)
+		)
+
 	return render(request, 'providers/directory.html', {
 		'categories': categories,
 		'active_category': active_category,
+		'query': query,
 		'providers': providers,
 	})
 

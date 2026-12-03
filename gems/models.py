@@ -18,6 +18,8 @@ class GemReason(models.TextChoices):
 	ORDER_DISCOUNT = 'order_discount', 'تخفیف سفارش'
 	INVITE_STUDENT = 'invite_student', 'پیوستن با کد دعوت'
 	INVITE_COACH = 'invite_coach', 'هنرجوی تازه با کد دعوت'
+	# The one reason an admin may append by hand (G-B03 correction); every
+	# other reason is written by the services layer through a signal or a view.
 	MANUAL = 'manual', 'اصلاح دستی'
 
 
@@ -60,6 +62,10 @@ class GemTransaction(models.Model):
 	receipt all collapse into the existing row. Empty strings, not NULL, are
 	used for "no reference" because SQLite and PostgreSQL both treat NULLs as
 	distinct in a unique index.
+
+	An admin correction (reason `manual`) is a brand-new row too — stored rows
+	are never rewritten — and it carries a unique `ref` so two corrections for
+	the same user never collide on the key above.
 	"""
 
 	objects = jmodels.jManager()
@@ -75,12 +81,28 @@ class GemTransaction(models.Model):
 	ref_type = models.CharField('نوع مرجع', max_length=40, blank=True)
 	ref_id = models.CharField('شناسهٔ مرجع', max_length=64, blank=True)
 	note = models.CharField('توضیح', max_length=200, blank=True)
+	# «سابقه» (the audit trail) is this ledger row together with `note` (the
+	# «دلیل» — why the balance moved) and `created_by` (who typed it in).
+	# Rows stay append-only: neither is ever edited or deleted.
+	created_by = models.ForeignKey(
+		settings.AUTH_USER_MODEL,
+		verbose_name='ثبت‌کننده',
+		null=True,
+		blank=True,
+		on_delete=models.SET_NULL,
+		related_name='+',
+	)
 	created_at = jmodels.jDateTimeField('زمان', auto_now_add=True)
 
 	class Meta:
 		verbose_name = 'تراکنش جم'
 		verbose_name_plural = 'تراکنش‌های جم'
 		ordering = ['-created_at', '-pk']
+		permissions = [
+			# A dedicated codename so support staff may append a reasoned
+			# adjustment without holding change/delete on stored rows.
+			('can_adjust_gems', 'اصلاح دستی موجودی جم'),
+		]
 		constraints = [
 			models.UniqueConstraint(
 				fields=['user', 'reason', 'ref_type', 'ref_id'],

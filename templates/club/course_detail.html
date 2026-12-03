@@ -20,6 +20,10 @@
 
   <p>{{ course.description|linebreaks }}</p>
 
+  {% if resume_episode %}
+    <p><a class="text-link" href="{% url 'club:episode_play' resume_episode.pk %}">ادامهٔ تماشا — {{ resume_episode.title }}</a></p>
+  {% endif %}
+
   <section class="cart-list" aria-label="قسمت‌های دوره">
     {% for episode in episodes %}
       <article class="cart-row">
