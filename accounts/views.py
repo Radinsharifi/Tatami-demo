@@ -21,7 +21,7 @@ from .forms import (
 	StudentProfileForm,
 )
 from .models import StudentProfile, User
-from .profile_completion import breakdown, percent
+from .profile_completion import breakdown, missing, percent
 from .profile_facts import facts
 
 
@@ -276,9 +276,22 @@ def account(request):
 	if request.user.is_authenticated and request.user.role == User.Role.GYM:
 		owned_gym = request.user.owned_gyms.first()
 
+	# The roster lives in `coaches`, which this app may not import; the
+	# reverse relation on the portfolio keeps the dependency one-way.
+	student_count = portfolio.students.count() if portfolio is not None else 0
+
+	# The student side of the same roster: `CoachStudent.student` points
+	# back with `coach_links`, readable without importing `coaches` —
+	# exactly like `owned_gyms` above.
+	coach_link_count = 0
+	if request.user.is_authenticated:
+		coach_link_count = request.user.coach_links.count()
+
 	return render(request, 'pages/account.html', {
 		'coach_portfolio': portfolio,
 		'owned_gym': owned_gym,
+		'coach_student_count': student_count,
+		'coach_link_count': coach_link_count,
 	})
 
 
@@ -329,6 +342,7 @@ def account_profile(request):
 		'owned_gym': owned_gym,
 		'completion_percent': percent(request.user),
 		'completion_rows': breakdown(request.user),
+		'completion_missing': missing(request.user),
 		'profile_facts': facts(request.user),
 	})
 

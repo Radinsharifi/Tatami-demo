@@ -63,7 +63,20 @@ def award_quiz_attempt(sender, user, quiz, attempt, **kwargs):
 	entries reference the same QuizAttempt, and the ledger's unique key is
 	per user and reason, so re-sending a finished form cannot pay twice.
 	An expired attempt never reaches this signal at all.
+
+	The credited total is snapshotted onto `attempt.gems_earned` so the
+	result page can show the real number (caps and inactive rules included)
+	without `quiz` importing this app. A replay credits nothing, so it
+	leaves the stored snapshot untouched.
 	"""
-	award(user, GemReason.QUIZ_COMPLETE, ref=attempt)
+	credited = 0
+	entry = award(user, GemReason.QUIZ_COMPLETE, ref=attempt)
+	if entry is not None:
+		credited += entry.amount
 	if attempt.passed:
-		award(user, GemReason.QUIZ_PASS, ref=attempt)
+		entry = award(user, GemReason.QUIZ_PASS, ref=attempt)
+		if entry is not None:
+			credited += entry.amount
+	if credited:
+		attempt.gems_earned = credited
+		attempt.save(update_fields=['gems_earned'])

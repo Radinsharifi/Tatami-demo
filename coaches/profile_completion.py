@@ -27,6 +27,33 @@ _FIELDS = (
 	'certificate_document',
 )
 
+# Persian names for the same fields, for the "what's still missing" list.
+_LABELS = {
+	'display_name': 'نام نمایشی',
+	'headline': 'عنوان',
+	'biography': 'بیوگرافی',
+	'avatar': 'تصویر',
+	'coaching_level': 'سطح مربیگری',
+	'specializations': 'تخصص‌ها',
+	'years_experience': 'سابقه',
+	'belt': 'کمربند',
+	'certificate_details': 'جزئیات مدرک',
+	'certificate_document': 'مدرک',
+}
+
+
+def _coach_missing(user):
+	"""The coach fields still empty, named for the profile page."""
+	portfolio = getattr(user, 'portfolio', None)
+	labels = []
+	for name in _FIELDS:
+		value = getattr(portfolio, name, None) if portfolio is not None else None
+		if isinstance(value, str):
+			value = value.strip()
+		if not value:
+			labels.append(_LABELS[name])
+	return labels
+
 
 @profile_completion.section('اطلاعات مربی')
 def coach_section(user):
@@ -46,5 +73,7 @@ def coach_section(user):
 		values.append(bool(value))
 	return sum(values), len(_FIELDS)
 
+
+coach_section.missing = _coach_missing
 
 profile_completion.register(User.Role.COACH, coach_section)

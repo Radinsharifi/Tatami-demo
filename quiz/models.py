@@ -188,6 +188,11 @@ class QuizAttempt(models.Model):
 	correct_count = models.PositiveSmallIntegerField('پاسخ درست', default=0)
 	total = models.PositiveSmallIntegerField('تعداد سوال نمره‌گرفته‌شده', default=0)
 	score = models.PositiveSmallIntegerField('نمره (درصد)', default=0)
+	# Display snapshot of what `gems` actually credited for this attempt
+	# (both rules, after daily caps). The ledger stays the source of truth;
+	# this row just lets the result page show the real number without the
+	# quiz app importing gems.
+	gems_earned = models.PositiveIntegerField('جم دریافتی', default=0)
 	created_at = models.DateTimeField('شروع', auto_now_add=True)
 	completed_at = models.DateTimeField('پایان', null=True, blank=True)
 

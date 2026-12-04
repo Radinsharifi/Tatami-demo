@@ -6,6 +6,20 @@
   <p class="eyebrow">تمرین حرفه‌ای، نزدیک خانه</p>
   <h1 class="page-title">باشگاه‌های تاتامی پلاس</h1>
   <p class="page-copy">فقط باشگاه‌هایی در این فهرست دیده می‌شوند که تیم تاتامی پلاس وضعیتشان را «فعال» کرده باشد.</p>
+
+  <form class="shop-filters" method="get" action="{% url 'gyms:directory' %}">
+    <div class="filter-search">
+      <label for="gyms-search">جست‌وجوی باشگاه</label>
+      <input id="gyms-search" type="search" name="q" value="{{ query }}" placeholder="نام یا نشانی باشگاه…">
+    </div>
+    <div class="filter-actions">
+      <button class="button button-dark" type="submit">جست‌وجو</button>
+      {% if query %}
+        <a class="text-link" href="{% url 'gyms:directory' %}">حذف جست‌وجو</a>
+      {% endif %}
+    </div>
+  </form>
+
   {% if gyms %}
     <section class="coach-list" aria-label="باشگاه‌های فعال">
       {% for gym in gyms %}
@@ -19,8 +33,13 @@
   {% else %}
     <section class="empty-state" aria-live="polite">
       <span class="empty-index">فهرست باشگاه‌ها</span>
-      <h2>باشگاه‌های فعال اینجا نمایش داده می‌شوند</h2>
-      <p>هنوز باشگاه فعالی ثبت نشده است.</p>
+      {% if query %}
+        <h2>باشگاهی با این عبارت پیدا نشد</h2>
+        <p>عبارت دیگری امتحان کنید یا جست‌وجو را پاک کنید.</p>
+      {% else %}
+        <h2>باشگاه‌های فعال اینجا نمایش داده می‌شوند</h2>
+        <p>هنوز باشگاه فعالی ثبت نشده است.</p>
+      {% endif %}
     </section>
   {% endif %}
 </main>

@@ -46,6 +46,21 @@ def _student(user):
 	return sum(items), len(items)
 
 
+def _student_missing(user):
+	"""The student fields still empty, named for the profile page."""
+	profile = getattr(user, 'student_profile', None)
+	labels = []
+	for name, label in (('discipline', 'رشته'), ('level', 'سطح'), ('belt', 'کمربند')):
+		value = getattr(profile, name, None) if profile is not None else None
+		if isinstance(value, str):
+			value = value.strip()
+		if not value:
+			labels.append(label)
+	return labels
+
+
+_student.missing = _student_missing
+
 register(User.Role.STUDENT, _student)
 
 
@@ -72,3 +87,25 @@ def percent(user):
 def breakdown(user):
 	"""`(label, earned, total)` rows for the template."""
 	return _rows(user)
+
+
+def missing(user):
+	"""Persian names of the individual fields still empty (P-F01).
+
+	The section functions count `(earned, total)` pairs, so naming the
+	actual field needs each section's companion: a registered function may
+	expose a `.missing(user) -> [label]` attribute, and the common fields
+	are named here. Everything degrades to an empty list, never a crash.
+	"""
+	labels = []
+	if not user.first_name:
+		labels.append('نام')
+	if not user.city:
+		labels.append('شهر')
+	if not user.image:
+		labels.append('تصویر')
+	fn = _registry.get(user.role)
+	companion = getattr(fn, 'missing', None)
+	if companion is not None:
+		labels.extend(companion(user))
+	return labels

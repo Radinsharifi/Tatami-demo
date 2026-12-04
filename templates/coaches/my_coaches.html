@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% load persian %}
+{% load jformat %}
+
+{% block title %}مربیان من | تاتامی پلاس{% endblock %}
+{% block content %}
+<main class="page-main shop-main">
+  <p class="eyebrow">حساب هنرجو</p>
+  <h1 class="page-title">مربیان من</h1>
+  <p class="page-copy">
+    فهرست مربیانی که با کد دعوت به آن‌ها وصل شده‌اید. هر مربیای که کدش را وارد کرده‌اید،
+    همین‌جا دیده می‌شود.
+  </p>
+
+  <nav class="panel-links" aria-label="بخش‌های حساب هنرجو">
+    <a class="text-link" href="{% url 'coaches:directory' %}">فهرست مربیان</a>
+    <a class="text-link" href="{% url 'coaches:enter_code' %}">ورود کد دعوت جدید</a>
+    <a class="text-link" href="{% url 'account' %}">حساب کاربری</a>
+  </nav>
+
+  {% if links %}
+    <section class="cart-list" aria-label="مربیان متصل">
+      {% for link in links %}
+        <article class="cart-row">
+          <div class="cart-item-name">
+            <h2>{{ link.coach.display_name }}</h2>
+            <p>
+              {% if link.coach.headline %}{{ link.coach.headline }} — {% endif %}
+              عضویت از {{ link.created_at|jformat:'%Y/%m/%d'|persian_digits }}
+              {% if link.invite %} — کد {{ link.invite.code }}{% endif %}
+            </p>
+          </div>
+          {% if link.coach_is_public %}
+            <a class="text-link" href="{% url 'club:coach_detail' link.coach.pk %}">صفحهٔ مربی</a>
+          {% else %}
+            <span class="field-help">صفحهٔ عمومی هنوز منتشر نشده است</span>
+          {% endif %}
+        </article>
+      {% endfor %}
+    </section>
+  {% else %}
+    <section class="empty-state" aria-live="polite">
+      <span class="empty-index">مربیان من</span>
+      <h2>هنوز به مربی‌ای وصل نشده‌اید</h2>
+      <p>کد دعوت مربی خود را وارد کنید تا در فهرست هنرجویانش قرار بگیرید.</p>
+      <a class="button button-dark" href="{% url 'coaches:enter_code' %}">ورود کد دعوت</a>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

@@ -241,6 +241,31 @@ class DirectoryTests(TestCase):
 		self.assertNotIn('empty', slugs)
 		self.assertContains(response, 'نمایش‌داده‌شده')
 
+	def test_a_search_narrows_the_list(self):
+		other = make_quiz(title='آزمون کشش', slug='stretch-quiz')
+
+		response = self.client.get(reverse('quiz:list'), {'q': 'کشش'})
+
+		self.assertContains(response, reverse('quiz:detail', args=[other.slug]))
+		self.assertNotContains(response, reverse('quiz:detail', args=[self.published.slug]))
+
+	def test_a_search_with_no_match_shows_the_empty_state_not_a_404(self):
+		response = self.client.get(reverse('quiz:list'), {'q': 'وجود ندارد'})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'آزمونی با این عبارت پیدا نشد')
+
+	def test_the_search_input_renders_and_keeps_the_active_category(self):
+		self.published.category = make_category()
+		self.published.save()
+
+		response = self.client.get(reverse('quiz:list') + '?category=nutrition&q=تغذیه')
+
+		self.assertContains(response, 'name="q"')
+		self.assertContains(response, 'value="تغذیه"')
+		self.assertContains(response, 'name="category"')
+		self.assertContains(response, reverse('quiz:detail', args=[self.published.slug]))
+
 
 class DetailTests(TestCase):
 	def setUp(self):
@@ -770,6 +795,29 @@ class GemAwardTests(TestCase):
 
 		self.assertEqual(self._gems(GemReason.QUIZ_COMPLETE), 0)
 		self.assertEqual(self._gems(GemReason.QUIZ_PASS), 0)
+
+	def test_the_snapshot_and_result_page_show_the_gems_actually_credited(self):
+		set_rule(GemReason.QUIZ_COMPLETE, amount=5, daily_limit=50)
+		set_rule(GemReason.QUIZ_PASS, amount=10, daily_limit=50)
+
+		attempt = self._finish(correct=True)
+
+		# The snapshot sums both rules as credited, so caps and inactive
+		# rules are reflected in what the result page prints.
+		self.assertEqual(attempt.gems_earned, 15)
+		response = self.client.get(reverse('quiz:result', args=[attempt.pk]))
+		self.assertContains(response, 'جم دریافتی')
+		self.assertContains(response, '۱۵ جم')
+
+	def test_a_replay_leaves_the_snapshot_untouched(self):
+		set_rule(GemReason.QUIZ_COMPLETE, amount=5, daily_limit=50)
+		set_rule(GemReason.QUIZ_PASS, amount=10, daily_limit=50)
+		attempt = self._finish(correct=True)
+
+		self.client.post(reverse('quiz:submit', args=[self.quiz.slug]), {})
+		attempt.refresh_from_db()
+
+		self.assertEqual(attempt.gems_earned, 15)
 
 
 class AdminTests(TestCase):

@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -51,7 +52,10 @@ def apply(request):
 			portfolio = form.save(commit=False)
 			portfolio.user = request.user
 			portfolio.status = CoachPortfolio.Status.PENDING_REVIEW
-			portfolio.rejection_reason = ''
+			# The previous rejection reason is kept, not wiped: the status
+			# page shows it as the team's feedback while the new review
+			# runs, so the coach never loses the explanation of what to
+			# change. Admin overwrites it on the next decision.
 			portfolio.reviewed_at = None
 			portfolio.submitted_at = timezone.now()
 			portfolio.full_clean()
@@ -84,7 +88,17 @@ def directory(request):
 		status__in=PUBLIC_STATUSES,
 		is_published=True,
 	).select_related('user')
-	return render(request, 'coaches/directory.html', {'profiles': profiles})
+	# A plain `?q=` filter: whitespace is no search at all, so an empty box
+	# behaves exactly like no box.
+	query = request.GET.get('q', '').strip()
+	if query:
+		profiles = profiles.filter(
+			Q(display_name__icontains=query)
+			| Q(headline__icontains=query)
+			| Q(specializations__icontains=query)
+			| Q(biography__icontains=query)
+		)
+	return render(request, 'coaches/directory.html', {'profiles': profiles, 'query': query})
 
 
 def profile_detail(request, profile_id):
@@ -173,6 +187,26 @@ def toggle_invite(request, pk):
 	else:
 		messages.info(request, f'کد {invite.code} غیرفعال شد؛ هنرجویان تازه نمی‌توانند از آن استفاده کنند.')
 	return redirect('coach_students:list')
+
+
+@login_required
+def my_coaches(request):
+	"""Student side: every coach this account is attached to.
+
+	The mirror of the coach's roster (`coach_students`): the same
+	`CoachStudent` rows seen from the other side. Publication state is
+	decided here, so the template can only link to coach pages that
+	really resolve — an unpublished coach still appears, just without a
+	public link.
+	"""
+	links = request.user.coach_links.select_related(
+		'coach', 'coach__user', 'invite',
+	).order_by('-created_at')
+	for link in links:
+		link.coach_is_public = (
+			link.coach.is_published and link.coach.status in PUBLIC_STATUSES
+		)
+	return render(request, 'coaches/my_coaches.html', {'links': links})
 
 
 @login_required

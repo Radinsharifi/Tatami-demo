@@ -157,7 +157,8 @@ class QuizAttemptAdmin(admin.ModelAdmin):
 	list_select_related = ('user', 'quiz')
 	readonly_fields = (
 		'quiz', 'user', 'status', 'question_ids', 'answers',
-		'correct_count', 'total', 'score', 'created_at', 'completed_at',
+		'correct_count', 'total', 'score', 'gems_earned',
+		'created_at', 'completed_at',
 	)
 
 	def get_model_perms(self, request):

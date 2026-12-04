@@ -450,7 +450,9 @@ class CoachHubTests(TestCase):
 		self.assertRedirects(response, reverse('coaches:application_status'))
 		portfolio.refresh_from_db()
 		self.assertEqual(portfolio.status, CoachPortfolio.Status.PENDING_REVIEW)
-		self.assertEqual(portfolio.rejection_reason, '')
+		# The reason survives the resubmit: the status page keeps showing it
+		# as the team's feedback while the new review runs.
+		self.assertEqual(portfolio.rejection_reason, 'ناقص بود.')
 		self.assertIsNone(portfolio.reviewed_at)
 		self.assertEqual(portfolio.specializations, 'Kata')
 		self.assertIsNone(portfolio.gym)
@@ -525,6 +527,41 @@ class CoachHubTests(TestCase):
 
 		self.assertContains(response, 'مدرک ناخوانا بود.')
 		self.assertContains(response, 'ویرایش و ارسال دوباره')
+
+	def test_a_draft_status_page_offers_the_form_not_an_approval(self):
+		self.make_portfolio(CoachPortfolio.Status.DRAFT)
+
+		response = self.client.get(reverse('coaches:application_status'))
+
+		self.assertContains(response, 'شروع و تکمیل درخواست')
+		self.assertNotContains(response, 'پورتفولیوی شما تأیید شده است')
+
+	def test_an_inactive_status_page_never_claims_approval(self):
+		self.make_portfolio(CoachPortfolio.Status.INACTIVE)
+
+		response = self.client.get(reverse('coaches:application_status'))
+
+		self.assertContains(response, 'غیرفعال است')
+		self.assertNotContains(response, 'پورتفولیوی شما تأیید شده است')
+
+	def test_a_pending_resubmit_keeps_the_previous_feedback(self):
+		portfolio = self.make_portfolio(CoachPortfolio.Status.REJECTED, 'مدرک ناخوانا بود.')
+		portfolio.status = CoachPortfolio.Status.PENDING_REVIEW
+		portfolio.save()
+
+		response = self.client.get(reverse('coaches:application_status'))
+
+		self.assertContains(response, 'بازخورد قبلی تیم')
+		self.assertContains(response, 'مدرک ناخوانا بود.')
+		self.assertNotContains(response, 'پورتفولیوی شما تأیید شده است')
+
+	def test_a_draft_account_card_offers_the_form_not_an_approval(self):
+		self.make_portfolio(CoachPortfolio.Status.DRAFT)
+
+		response = self.client.get(reverse('account'))
+
+		self.assertContains(response, 'تکمیل و ارسال درخواست')
+		self.assertNotContains(response, 'پورتفولیوی شما تأیید شده است')
 
 
 class CoachCompletionSectionTests(TestCase):
@@ -631,3 +668,120 @@ class CoachProfileFactsTests(TestCase):
 		self.assertContains(response, 'سابقهٔ مربیگری')
 		# The value goes through `|persian_digits` before it is rendered.
 		self.assertContains(response, '۳ سال')
+
+
+class CoachDirectorySearchTests(TestCase):
+	"""`?q=` on the public directory: name, headline, specialization, bio."""
+
+	def make_public(self, username, display_name, **extra):
+		user = _make_user(username, role=get_user_model().Role.COACH)
+		portfolio = _make_portfolio(user, display_name=display_name)
+		self.addCleanup(portfolio.certificate_document.delete, save=False)
+		if extra:
+			for field, value in extra.items():
+				setattr(portfolio, field, value)
+			portfolio.save()
+		return portfolio
+
+	def test_search_matches_the_name(self):
+		self.make_public('search-one', 'مربی سحر')
+		self.make_public('search-two', 'مربی کیان')
+
+		response = self.client.get(reverse('coaches:directory'), {'q': 'سحر'})
+
+		self.assertContains(response, 'مربی سحر')
+		self.assertNotContains(response, 'مربی کیان')
+
+	def test_search_matches_the_specialization(self):
+		self.make_public('search-one', 'مربی سحر', specializations='کاتا')
+		self.make_public('search-two', 'مربی کیان', specializations='جودو')
+
+		response = self.client.get(reverse('coaches:directory'), {'q': 'جودو'})
+
+		self.assertContains(response, 'مربی کیان')
+		self.assertNotContains(response, 'مربی سحر')
+
+	def test_a_search_with_no_match_shows_the_empty_state_not_a_404(self):
+		self.make_public('search-one', 'مربی سحر')
+
+		response = self.client.get(reverse('coaches:directory'), {'q': 'وجود ندارد'})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'مربی‌ای با این عبارت پیدا نشد')
+
+	def test_the_search_input_renders_and_repopulates_the_query(self):
+		self.make_public('search-one', 'مربی سحر')
+
+		response = self.client.get(reverse('coaches:directory'), {'q': 'سحر'})
+
+		self.assertContains(response, 'name="q"')
+		self.assertContains(response, 'value="سحر"')
+
+	def test_whitespace_only_search_behaves_like_no_search(self):
+		self.make_public('search-one', 'مربی سحر')
+
+		response = self.client.get(reverse('coaches:directory'), {'q': '   '})
+
+		self.assertContains(response, 'مربی سحر')
+
+
+class StudentCoachConnectionTests(TestCase):
+	"""The student side of the roster: who is this account connected to?"""
+
+	def make_coach(self, username, display_name, *, public):
+		coach = _make_user(username, role=get_user_model().Role.COACH)
+		portfolio = _make_portfolio(coach, display_name=display_name)
+		self.addCleanup(portfolio.certificate_document.delete, save=False)
+		if not public:
+			portfolio.status = CoachPortfolio.Status.PENDING_REVIEW
+			portfolio.is_published = False
+			portfolio.save()
+		return portfolio
+
+	def make_student(self, username='linked-student'):
+		return _make_user(username, role=get_user_model().Role.STUDENT)
+
+	def test_my_coaches_requires_login(self):
+		response = self.client.get(reverse('coaches:my_coaches'))
+
+		self.assertEqual(response.status_code, 302)
+
+	def test_my_coaches_lists_the_connected_coach_with_a_public_link(self):
+		portfolio = self.make_coach('link-coach', 'مربی وصل', public=True)
+		student = self.make_student()
+		CoachStudent.objects.create(coach=portfolio, student=student)
+		self.client.force_login(student)
+
+		response = self.client.get(reverse('coaches:my_coaches'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTemplateUsed(response, 'coaches/my_coaches.html')
+		self.assertContains(response, 'مربی وصل')
+		self.assertContains(response, reverse('club:coach_detail', args=[portfolio.pk]))
+
+	def test_an_unpublished_coach_gets_no_broken_link(self):
+		portfolio = self.make_coach('hidden-coach', 'مربی پنهان', public=False)
+		student = self.make_student()
+		CoachStudent.objects.create(coach=portfolio, student=student)
+		self.client.force_login(student)
+
+		response = self.client.get(reverse('coaches:my_coaches'))
+
+		self.assertContains(response, 'مربی پنهان')
+		self.assertContains(response, 'صفحهٔ عمومی هنوز منتشر نشده است')
+		self.assertNotContains(response, reverse('club:coach_detail', args=[portfolio.pk]))
+
+	def test_an_account_with_no_links_shows_the_empty_state(self):
+		self.client.force_login(self.make_student('lonely-student'))
+
+		response = self.client.get(reverse('coaches:my_coaches'))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'هنوز به مربی‌ای وصل نشده‌اید')
+
+	def test_the_student_dashboard_offers_the_connection_card(self):
+		self.client.force_login(self.make_student('dash-student'))
+
+		response = self.client.get(reverse('account'))
+
+		self.assertContains(response, reverse('coaches:my_coaches'))

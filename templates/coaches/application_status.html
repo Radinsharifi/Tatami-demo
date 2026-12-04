@@ -6,29 +6,100 @@
 {% block content %}
 <main class="page-main">
   <p class="eyebrow">پورتفولیوی مربیگری</p>
-  <h1 class="page-title">{{ portfolio.get_status_display }}</h1>
+  <h1 class="page-title">وضعیت درخواست مربیگری</h1>
 
   <section class="coach-status">
     <div class="status-head">
       <span class="status-chip status-{{ portfolio.status }}">{{ portfolio.get_status_display }}</span>
-      <span class="field-help">تاریخ ثبت: {{ portfolio.submitted_at|jformat:'%Y/%m/%d'|persian_digits }}</span>
+      {% if portfolio.submitted_at %}
+        <span class="field-help">تاریخ ثبت: {{ portfolio.submitted_at|jformat:'%Y/%m/%d'|persian_digits }}</span>
+      {% endif %}
     </div>
 
-    {% if portfolio.status == 'pending_review' %}
-      <p>تیم تاتامی پلاس پورتفولیوی شما را بررسی می‌کند. تا آن زمان نیازی به ارسال دوباره نیست.</p>
+    {# Three fixed steps: every state says where the request actually is. #}
+    <ol class="status-steps" aria-label="مسیر بررسی درخواست">
+      <li class="{% if portfolio.submitted_at %}is-done{% else %}is-active{% endif %}">
+        <strong>۰۱ — ثبت درخواست</strong>
+        <span>
+          {% if portfolio.submitted_at %}
+            در {{ portfolio.submitted_at|jformat:'%Y/%m/%d'|persian_digits }} ثبت شد
+          {% else %}
+            هنوز ارسال نشده است
+          {% endif %}
+        </span>
+      </li>
+      <li class="{% if portfolio.status == 'pending_review' %}is-active{% elif portfolio.reviewed_at or portfolio.status == 'rejected' or portfolio.status == 'approved' or portfolio.status == 'published' %}is-done{% endif %}">
+        <strong>۰۲ — بررسی تیم تاتامی</strong>
+        <span>
+          {% if portfolio.status == 'pending_review' %}
+            در حال بررسی است
+          {% elif portfolio.reviewed_at or portfolio.status == 'rejected' or portfolio.status == 'approved' or portfolio.status == 'published' %}
+            بررسی انجام شد{% if portfolio.reviewed_at %} — تاریخ تصمیم: {{ portfolio.reviewed_at|jformat:'%Y/%m/%d'|persian_digits }}{% endif %}
+          {% elif portfolio.submitted_at %}
+            در نوبت بررسی است
+          {% else %}
+            پس از ارسال درخواست شروع می‌شود
+          {% endif %}
+        </span>
+      </li>
+      <li class="{% if portfolio.status == 'published' or portfolio.is_published %}is-done{% elif portfolio.status == 'rejected' or portfolio.status == 'approved' %}is-active{% endif %}">
+        <strong>۰۳ — نتیجه و انتشار</strong>
+        <span>
+          {% if portfolio.status == 'published' or portfolio.is_published %}
+            منتشر شد
+          {% elif portfolio.status == 'rejected' %}
+            رد شد؛ اصلاح کنید و دوباره بفرستید
+          {% elif portfolio.status == 'approved' %}
+            تأیید شد؛ در انتظار انتشار توسط تیم
+          {% else %}
+            هنوز مشخص نشده است
+          {% endif %}
+        </span>
+      </li>
+    </ol>
+
+    {% if portfolio.status == 'draft' %}
+      <p>شما هنوز درخواستی ارسال نکرده‌اید. فرم را کامل کنید و بفرستید تا تیم تاتامی پلاس آن را بررسی کند.</p>
+      <p><a class="button button-dark" href="{% url 'coaches:apply' %}">شروع و تکمیل درخواست</a></p>
+
+    {% elif portfolio.status == 'incomplete' %}
+      <p>درخواست شما ناقص است و فعلاً بررسی نمی‌شود. اطلاعات کم‌کافه را تکمیل کنید و دوباره بفرستید.</p>
+      <p><a class="button button-dark" href="{% url 'coaches:apply' %}">تکمیل و ارسال درخواست</a></p>
+
+    {% elif portfolio.status == 'pending_review' %}
+      <p>درخواست شما در انتظار بررسی تیم تاتامی پلاس است و نیازی به ارسال دوباره نیست.</p>
+      {% if portfolio.rejection_reason %}
+        <div class="status-feedback">
+          <h2>بازخورد قبلی تیم</h2>
+          <p class="field-error">{{ portfolio.rejection_reason }}</p>
+          <p class="field-help">
+            این بازخورد به درخواست پیشین شماست و همین‌جا می‌ماند؛ آن را ببینید و اگر لازم است
+            پاسخی در اطلاعات خود اضافه کنید.
+          </p>
+        </div>
+      {% endif %}
 
     {% elif portfolio.status == 'rejected' %}
       <p>درخواست شما تأیید نشد.</p>
       {% if portfolio.rejection_reason %}
-        <p class="field-error">دلیل: {{ portfolio.rejection_reason }}</p>
+        <div class="status-feedback">
+          <h2>دلیل رد درخواست</h2>
+          <p class="field-error">{{ portfolio.rejection_reason }}</p>
+        </div>
       {% endif %}
       <p class="field-help">
         اطلاعات را اصلاح کنید و همان درخواست را دوباره بفرستید. فایل مدرک قبلی حفظ می‌شود
-        و فقط در صورت بارگذاری فایل تازه جایگزین می‌شود.
+        و فقط در صورت بارگذاری فایل تازه جایگزین می‌شود. بازخورد تیم پس از ارسال دوباره هم
+        همین‌جا باقی می‌ماند.
       </p>
       <p><a class="button button-dark" href="{% url 'coaches:apply' %}">ویرایش و ارسال دوباره</a></p>
 
+    {% elif portfolio.status == 'inactive' %}
+      <p>پورتفولیوی شما در حال حاضر غیرفعال است و در فهرست مربیان و صفحهٔ عمومی دیده نمی‌شود.</p>
+      <p class="field-help">برای اطلاع از دلیل و فعال‌سازی دوباره با تیم تاتامی پلاس تماس بگیرید.</p>
+
     {% else %}
+      {# Only `approved` and `published` may reach this branch. #}
       <p>پورتفولیوی شما تأیید شده است.</p>
       {% if portfolio.is_published %}
         <p class="field-help">

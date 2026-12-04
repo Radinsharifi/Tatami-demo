@@ -695,6 +695,28 @@ class GymPublicPagesTests(TestCase):
 		self.assertEqual(response.status_code, 200)
 		self.assertContains(response, 'هنوز باشگاه فعالی ثبت نشده است')
 
+	def test_directory_search_matches_the_name_and_the_address(self):
+		response = self.client.get(reverse('gyms:directory'), {'q': 'تاتامی'})
+
+		self.assertContains(response, 'باشگاه تاتامی')
+		self.assertNotContains(response, 'باشگاه در انتظار')
+
+		response = self.client.get(reverse('gyms:directory'), {'q': 'آزادی'})
+
+		self.assertContains(response, 'باشگاه تاتامی')
+
+	def test_a_search_with_no_match_shows_the_empty_state_not_a_404(self):
+		response = self.client.get(reverse('gyms:directory'), {'q': 'وجود ندارد'})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'باشگاهی با این عبارت پیدا نشد')
+
+	def test_the_search_input_renders_and_repopulates_the_query(self):
+		response = self.client.get(reverse('gyms:directory'), {'q': 'تاتامی'})
+
+		self.assertContains(response, 'name="q"')
+		self.assertContains(response, 'value="تاتامی"')
+
 	def test_detail_shows_all_the_club_data(self):
 		response = self.client.get(reverse('gyms:detail', args=[self.active.pk]))
 

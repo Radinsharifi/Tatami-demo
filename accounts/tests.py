@@ -500,6 +500,41 @@ class AccountPageTests(TestCase):
 
 		self.assertContains(response, '۰۹۱۲۰۰۰۰۰۱۱')  # Persian digits of the phone
 
+	def test_coach_dashboard_uses_the_shared_card_grid(self):
+		user = get_user_model().objects.create_user(
+			phone='09120000012',
+			role=get_user_model().Role.COACH,
+			is_profile_complete=True,
+		)
+		self.client.force_login(user)
+
+		response = self.client.get(reverse('account'))
+
+		# The same card grid every role gets, plus the coach's own cards.
+		self.assertContains(response, 'account-grid')
+		self.assertContains(response, reverse('coach_panel:course_list'))
+		self.assertContains(response, reverse('coach_students:list'))
+		self.assertContains(response, reverse('coaches:portfolio'))
+		self.assertContains(response, 'هنرجو ثبت‌شده')
+		self.assertContains(response, reverse('gems:history'))
+		self.assertContains(response, reverse('quiz:history'))
+
+	def test_gym_dashboard_uses_the_shared_card_grid(self):
+		user = get_user_model().objects.create_user(
+			phone='09120000013',
+			role=get_user_model().Role.GYM,
+			is_profile_complete=True,
+		)
+		self.client.force_login(user)
+
+		response = self.client.get(reverse('account'))
+
+		self.assertContains(response, 'account-grid')
+		self.assertContains(response, reverse('gyms:create'))
+		self.assertContains(response, 'ساخت باشگاه')
+		self.assertContains(response, reverse('gems:history'))
+		self.assertContains(response, reverse('quiz:history'))
+
 
 class ProfileEditPageTests(TestCase):
 	phone = '09120000030'
@@ -546,6 +581,20 @@ class ProfileEditPageTests(TestCase):
 		# fields yet.
 		self.assertEqual(response.context['completion_percent'], 33)
 		self.assertEqual(len(response.context['completion_rows']), 2)
+
+	def test_the_profile_page_names_the_missing_fields(self):
+		# Nothing filled in: every common field and every student field is
+		# still empty, and the page must say which ones (P-F01).
+		user = self.make_user(phone='09120000035')
+		self.client.force_login(user)
+
+		response = self.client.get(reverse('account_profile'))
+
+		self.assertContains(response, 'فیلدهای ناقص')
+		self.assertEqual(
+			response.context['completion_missing'],
+			['نام', 'شهر', 'تصویر', 'رشته', 'سطح', 'کمربند'],
+		)
 
 	def test_guest_is_sent_to_login_with_next_preserved(self):
 		response = self.client.get(reverse('account_profile'))

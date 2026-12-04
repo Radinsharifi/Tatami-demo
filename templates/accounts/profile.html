@@ -25,6 +25,11 @@
         <li>موردی برای شمارش وجود ندارد.</li>
       {% endfor %}
     </ul>
+    {% if completion_missing %}
+      <p class="field-error">فیلدهای ناقص: {{ completion_missing|join:'، ' }}</p>
+    {% else %}
+      <p class="field-help">همهٔ فیلدها تکمیل شده‌اند.</p>
+    {% endif %}
   </section>
 
   {% if profile_facts %}

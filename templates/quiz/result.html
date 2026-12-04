@@ -26,6 +26,12 @@
       با <strong>{{ attempt.correct_count|persian_digits }}</strong> پاسخ درست —
       قبولی از {{ quiz.pass_score|persian_digits }}٪.
     </p>
+    <p>
+      جم دریافتی این آزمون:
+      <strong class="{% if attempt.gems_earned %}gem-credit{% endif %}">
+        {{ attempt.gems_earned|persian_digits }} جم
+      </strong>
+    </p>
     {% if attempt.completed_at %}
       <p class="field-help">{{ attempt.completed_at|jformat:'%Y/%m/%d %H:%M'|persian_digits }}</p>
     {% endif %}

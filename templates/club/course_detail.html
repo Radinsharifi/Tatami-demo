@@ -24,6 +24,18 @@
     <p><a class="text-link" href="{% url 'club:episode_play' resume_episode.pk %}">ادامهٔ تماشا — {{ resume_episode.title }}</a></p>
   {% endif %}
 
+  {% if episodes and user.is_authenticated %}
+    <section class="course-progress" aria-label="پیشرفت شما در این دوره">
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ progress_percent }}">
+        <span class="progress-fill" style="width: {{ progress_percent }}%"></span>
+      </div>
+      <p class="field-help">
+        پیشرفت شما: {{ completed_count|persian_digits }} از {{ total_episodes|persian_digits }} قسمت تمام شده —
+        {{ progress_percent|persian_digits }}٪
+      </p>
+    </section>
+  {% endif %}
+
   <section class="cart-list" aria-label="قسمت‌های دوره">
     {% for episode in episodes %}
       <article class="cart-row">

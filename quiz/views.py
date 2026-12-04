@@ -2,6 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -29,11 +30,17 @@ def quiz_list(request):
 		# renders its empty state — it is a filter, not a resource.
 		quizzes = quizzes.filter(category__slug=active_category, category__is_active=True)
 
+	# Plain `?q=` over the title and description; whitespace is no search.
+	query = request.GET.get('q', '').strip()
+	if query:
+		quizzes = quizzes.filter(Q(title__icontains=query) | Q(description__icontains=query))
+
 	page = Paginator(quizzes, 12).get_page(request.GET.get('page'))
 	return render(request, 'quiz/list.html', {
 		'page': page,
 		'categories': categories,
 		'active_category': active_category,
+		'query': query,
 	})
 
 

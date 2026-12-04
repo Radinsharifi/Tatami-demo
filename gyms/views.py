@@ -2,6 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import Q
 from django.forms import inlineformset_factory
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -50,7 +51,11 @@ def directory(request):
 	"""Public list of clubs. Only `active` clubs appear: an owner-created
 	club stays `pending` until the team flips its status in Django Admin."""
 	active = Gym.objects.filter(status=Gym.Status.ACTIVE)
-	return render(request, 'gyms/directory.html', {'gyms': active})
+	# Plain `?q=` over the name and address; whitespace is no search.
+	query = request.GET.get('q', '').strip()
+	if query:
+		active = active.filter(Q(name__icontains=query) | Q(address__icontains=query))
+	return render(request, 'gyms/directory.html', {'gyms': active, 'query': query})
 
 
 def detail(request, gym_id):

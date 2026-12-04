@@ -15,6 +15,37 @@ from accounts.models import User
 
 _FIELDS = ('name', 'phone', 'address', 'location', 'hours')
 
+_LABELS = {
+	'name': 'نام باشگاه',
+	'phone': 'تلفن',
+	'address': 'نشانی',
+	'location': 'موقعیت',
+	'hours': 'ساعت کاری',
+}
+
+
+def _gym_missing(user):
+	"""The club fields still empty, named for the profile page."""
+	gym = user.owned_gyms.first() if user.pk is not None else None
+	if gym is None:
+		return [_LABELS[name] for name in _FIELDS]
+	labels = []
+	if not gym.name.strip():
+		labels.append(_LABELS['name'])
+	if not gym.phone.strip():
+		labels.append(_LABELS['phone'])
+	if not gym.address.strip():
+		labels.append(_LABELS['address'])
+	if gym.latitude is None or gym.longitude is None:
+		labels.append(_LABELS['location'])
+	if not any(
+		hour.opens is not None and hour.closes is not None
+		for hour in gym.working_hours.all()
+		if not hour.is_closed
+	):
+		labels.append(_LABELS['hours'])
+	return labels
+
 
 @profile_completion.section('اطلاعات باشگاه')
 def gym_section(user):
@@ -41,5 +72,7 @@ def gym_section(user):
 	)
 	return sum(values), len(_FIELDS)
 
+
+gym_section.missing = _gym_missing
 
 profile_completion.register(User.Role.GYM, gym_section)

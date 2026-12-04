@@ -12,7 +12,7 @@ from coaches.models import CoachPortfolio
 from orders.models import Payment
 from store.models import Cart, CartItem, Category, Product, ProductVariant
 
-from .models import Course, Enrollment, Episode
+from .models import Course, Enrollment, Episode, EpisodeCompletion
 
 
 def video(name='lesson.mp4'):
@@ -134,6 +134,22 @@ class CourseListTests(ClubTestCase):
 		self.assertContains(response, self.course.title)
 		self.assertContains(response, self.free_episode.title)
 		self.assertContains(response, 'با خرید دوره باز می‌شود')
+
+	def test_a_guest_sees_no_progress_bar(self):
+		response = self.client.get(reverse('club:course_detail', args=[self.course.slug]))
+
+		self.assertNotContains(response, 'پیشرفت شما')
+
+	def test_course_detail_shows_progress_for_a_signed_in_student(self):
+		Enrollment.objects.create(user=self.student, course=self.course)
+		EpisodeCompletion.objects.create(user=self.student, episode=self.free_episode)
+		self.client.force_login(self.student)
+
+		response = self.client.get(reverse('club:course_detail', args=[self.course.slug]))
+
+		self.assertContains(response, 'پیشرفت شما')
+		self.assertContains(response, '۱ از ۲ قسمت')
+		self.assertContains(response, '۵۰٪')
 
 
 class EpisodeAccessTests(ClubTestCase):

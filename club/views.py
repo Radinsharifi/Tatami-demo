@@ -93,6 +93,12 @@ def course_detail(request, slug):
 		episode.can_watch = episode.is_free or enrolled or has_full_access
 		episode.completed = episode.pk in completed_ids
 
+	# Course progress = completed episodes / total. Both sides already
+	# exist above; nothing new is stored, and a guest simply gets no bar.
+	total_episodes = len(episodes)
+	completed_count = len(completed_ids)
+	progress_percent = int(completed_count * 100 / total_episodes) if total_episodes else 0
+
 	return render(request, 'club/course_detail.html', {
 		'course': course,
 		'episodes': episodes,
@@ -100,6 +106,9 @@ def course_detail(request, slug):
 		'owner': owner,
 		'has_full_access': has_full_access,
 		'resume_episode': resume_episode,
+		'total_episodes': total_episodes,
+		'completed_count': completed_count,
+		'progress_percent': progress_percent,
 	})
 
 
