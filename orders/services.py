@@ -114,9 +114,34 @@ def begin_payment(*, user, amount, description, callback_url='', metadata=None):
 		amount=amount,
 		gateway=gateway.name,
 		authority=request.authority,
+		redirect_url=request.redirect_url,
 		metadata=metadata or {},
 	)
 	return payment, request.redirect_url
+
+
+def open_order_payment(user, cart):
+	"""The unfinished order already waiting on the gateway for exactly this cart.
+
+	A double click, or a retry after a network error, must resume that
+	transaction rather than open a second one: two pending orders for one cart
+	leave a phantom row in the history whichever of them the shopper pays.
+	The cart is compared line by line and by subtotal, so changing the basket
+	still starts a fresh transaction.
+	"""
+	cart_lines = {(item.variant_id, item.quantity) for item in cart.items.all()}
+	if not cart_lines:
+		return None
+	candidates = Order.objects.filter(
+		user=user,
+		status=Order.Status.PENDING_PAYMENT,
+		payment__status=Payment.Status.PENDING,
+	).exclude(payment__redirect_url='').select_related('payment').prefetch_related('items')
+	for order in candidates:
+		order_lines = {(item.variant_id, item.quantity) for item in order.items.all()}
+		if order_lines == cart_lines and order.subtotal == cart.total:
+			return order.payment
+	return None
 
 
 @transaction.atomic

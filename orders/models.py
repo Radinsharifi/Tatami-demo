@@ -97,6 +97,9 @@ class Payment(models.Model):
 	status = models.CharField('وضعیت', max_length=20, choices=Status.choices, default=Status.PENDING)
 	gateway = models.CharField('درگاه', max_length=120)
 	authority = models.CharField('شناسهٔ تراکنش درگاه', max_length=64, unique=True)
+	# Where the shopper was sent, kept so a repeated click (or a retry after a
+	# network error) can resume this transaction instead of opening another.
+	redirect_url = models.CharField('آدرس بازگشت به درگاه', max_length=500, blank=True)
 	ref_id = models.CharField('کد پیگیری', max_length=64, blank=True)
 	raw_response = models.JSONField('پاسخ خام درگاه', default=dict, blank=True)
 	# What the payment is for, without a hard foreign key per purchasable type:

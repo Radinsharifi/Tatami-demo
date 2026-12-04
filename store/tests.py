@@ -98,6 +98,88 @@ class StoreWorkflowTests(TestCase):
 		self.assertEqual(item.quantity, 1)
 
 
+	def test_removing_an_item_drops_only_that_line(self):
+		product, variant = self.create_product()
+		other_product, other_variant = self.create_product(name='محصول دوم', slug='second-product')
+		self.add_variant(product, variant, 1)
+		self.add_variant(other_product, other_variant, 1)
+		item = CartItem.objects.get(variant=variant)
+
+		response = self.client.post(reverse('store:remove_cart_item', args=[item.pk]))
+
+		self.assertRedirects(response, reverse('store:cart'))
+		self.assertFalse(CartItem.objects.filter(pk=item.pk).exists())
+		self.assertTrue(CartItem.objects.filter(variant=other_variant).exists())
+
+	def test_removing_another_shoppers_item_is_not_allowed(self):
+		other = get_user_model().objects.create_user(
+			username='other-shopper',
+			password='Safe-Training-Password-914!',
+		)
+		_, variant = self.create_product()
+		foreign_item = CartItem.objects.create(
+			cart=Cart.objects.create(user=other),
+			variant=variant,
+			quantity=1,
+		)
+
+		response = self.client.post(reverse('store:remove_cart_item', args=[foreign_item.pk]))
+
+		self.assertEqual(response.status_code, 404)
+		self.assertTrue(CartItem.objects.filter(pk=foreign_item.pk).exists())
+
+	def test_updating_a_quantity_below_one_is_refused_with_a_message(self):
+		product, variant = self.create_product()
+		self.add_variant(product, variant, 2)
+		item = CartItem.objects.get(variant=variant)
+
+		response = self.client.post(
+			reverse('store:update_cart_item', args=[item.pk]),
+			{'quantity': '0'},
+			follow=True,
+		)
+
+		self.assertContains(response, 'تعداد باید دست‌کم یک باشد.')
+		item.refresh_from_db()
+		self.assertEqual(item.quantity, 2)
+
+	def test_a_non_numeric_quantity_is_refused_too(self):
+		product, variant = self.create_product()
+		self.add_variant(product, variant, 2)
+		item = CartItem.objects.get(variant=variant)
+
+		response = self.client.post(
+			reverse('store:update_cart_item', args=[item.pk]),
+			{'quantity': 'two'},
+			follow=True,
+		)
+
+		self.assertContains(response, 'تعداد باید دست‌کم یک باشد.')
+		item.refresh_from_db()
+		self.assertEqual(item.quantity, 2)
+
+	def test_updating_another_shoppers_item_is_not_allowed(self):
+		other = get_user_model().objects.create_user(
+			username='other-shopper',
+			password='Safe-Training-Password-914!',
+		)
+		_, variant = self.create_product()
+		foreign_item = CartItem.objects.create(
+			cart=Cart.objects.create(user=other),
+			variant=variant,
+			quantity=2,
+		)
+
+		response = self.client.post(
+			reverse('store:update_cart_item', args=[foreign_item.pk]),
+			{'quantity': 1},
+		)
+
+		self.assertEqual(response.status_code, 404)
+		foreign_item.refresh_from_db()
+		self.assertEqual(foreign_item.quantity, 2)
+
+
 class StoreAdminLocalizationTests(TestCase):
 	def test_cart_admin_changelist_renders_jalali_date_filter(self):
 		staff = get_user_model().objects.create_superuser(

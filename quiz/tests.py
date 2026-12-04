@@ -329,6 +329,19 @@ class StartAndTakeTests(TestCase):
 		self.assertContains(response, self.question.text)
 		self.assertContains(response, f'name="answer_{self.question.pk}"')
 
+	def test_the_take_page_never_marks_the_right_answer(self):
+		"""No reveal before the attempt is finished: no correct-choice marker,
+		no pre-selected radio, nothing the learner could read off the page."""
+		self.client.post(reverse('quiz:start', args=[self.quiz.slug]))
+
+		response = self.client.get(reverse('quiz:take', args=[self.quiz.slug]))
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'name="answer_' + str(self.question.pk) + '"')
+		self.assertEqual(response.content.count(b'type="radio"'), 2)
+		self.assertNotContains(response, 'checked')
+		self.assertNotContains(response, 'is_correct')
+
 	def test_taking_without_an_attempt_returns_to_the_quiz_page(self):
 		response = self.client.get(reverse('quiz:take', args=[self.quiz.slug]))
 

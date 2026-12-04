@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     'club.apps.ClubConfig',
     'gems.apps.GemsConfig',
     'blog.apps.BlogConfig',
+    'core.apps.CoreConfig',
 ]
 
 AUTH_USER_MODEL = 'accounts.User'

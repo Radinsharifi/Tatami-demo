@@ -351,6 +351,13 @@ class EpisodeResumeTests(ClubTestCase):
 		self.assertRedirects(response, reverse('club:episode_play', args=[self.paid_episode.pk]))
 		self.assertEqual(self.enrollment().last_episode_id, self.paid_episode.pk)
 
+	def test_a_guest_cannot_record_episode_progress(self):
+		response = self.client.post(reverse('club:episode_complete', args=[self.paid_episode.pk]))
+
+		self.assertEqual(response.status_code, 302)
+		self.assertIn(reverse('phone_auth:login'), response['Location'])
+		self.assertEqual(Enrollment.objects.count(), 0)
+
 	def test_course_detail_offers_no_resume_without_progress(self):
 		response = self.client.get(reverse('club:course_detail', args=[self.course.slug]))
 
@@ -376,6 +383,13 @@ class CoursePurchaseTests(ClubTestCase):
 		self.assertEqual(payment.metadata, {'course_id': self.course.pk})
 		self.assertEqual(payment.status, Payment.Status.PENDING)
 		self.assertFalse(Enrollment.objects.filter(user=self.student).exists())
+
+	def test_double_clicking_buy_opens_one_payment_not_two(self):
+		first = self.buy()
+		second = self.buy()
+
+		self.assertEqual(Payment.objects.filter(user=self.student).count(), 1)
+		self.assertEqual(first['Location'], second['Location'])
 
 	def test_successful_callback_creates_exactly_one_enrollment(self):
 		self.buy()

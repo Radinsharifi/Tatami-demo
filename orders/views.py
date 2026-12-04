@@ -15,7 +15,7 @@ from store.services import get_or_create_cart
 from .forms import AddressForm
 from .gateways import PaymentGatewayError
 from .models import Payment
-from .services import CheckoutError, complete_payment, create_order_from_cart, start_payment, unavailable_items
+from .services import CheckoutError, complete_payment, create_order_from_cart, open_order_payment, start_payment, unavailable_items
 
 
 def _checkout_cart(request):
@@ -101,6 +101,12 @@ def pay(request):
 	address = _selected_address(request)
 	if address is None:
 		return redirect('orders:address')
+
+	resume = open_order_payment(request.user, cart)
+	if resume is not None:
+		# This exact cart is already waiting at the gateway. Send the shopper
+		# back to that transaction instead of registering a second order.
+		return redirect(resume.redirect_url)
 
 	try:
 		order = create_order_from_cart(cart, address)

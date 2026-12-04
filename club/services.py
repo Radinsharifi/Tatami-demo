@@ -3,6 +3,7 @@ import uuid
 from django.db import transaction
 from django.utils.text import slugify
 
+from orders.models import Payment
 from orders.services import begin_payment
 
 from .models import Enrollment
@@ -86,6 +87,19 @@ def purchase_course(user, course, callback_url=''):
 	if course.price <= 0:
 		Enrollment.objects.get_or_create(user=user, course=course)
 		return None
+
+	# A double click resumes the transaction already open for this course
+	# instead of opening a second one at the gateway. Payments without a
+	# stored redirect (legacy rows) cannot be resumed, so they fall through.
+	pending = (
+		Payment.objects
+		.filter(user=user, status=Payment.Status.PENDING, metadata__course_id=course.pk)
+		.exclude(redirect_url='')
+		.order_by('-pk')
+		.first()
+	)
+	if pending is not None:
+		return pending.redirect_url
 
 	_payment, redirect_url = begin_payment(
 		user=user,

@@ -6,7 +6,22 @@ from django.urls import reverse
 
 from store.models import Cart, CartItem, Category, Product, ProductVariant
 
+from .gateways import PaymentGatewayError
+from .gateways.base import BaseGateway
 from .models import Address, Order, OrderItem, Payment
+
+
+class BrokenGateway(BaseGateway):
+	"""A provider that cannot be reached: the spec's "network cut" case."""
+
+	name = 'broken'
+	is_mock = False
+
+	def request_payment(self, *, amount, description, callback_url):
+		raise PaymentGatewayError('connection refused')
+
+	def verify_payment(self, *, authority, amount, callback_data):
+		raise PaymentGatewayError('connection refused')
 
 
 @override_settings(
@@ -115,6 +130,43 @@ class CheckoutFlowTests(TestCase):
 		self.assertEqual(order.items.get().unit_price, Decimal('1000'))
 		self.assertEqual(order.payment.amount, Decimal('27000.00'))
 		self.assertEqual(order.payment.status, Payment.Status.PENDING)
+
+	@override_settings(PAYMENT_GATEWAY='orders.tests.BrokenGateway')
+	def test_a_gateway_outage_returns_the_shopper_to_review_with_a_message(self):
+		self.client.force_login(self.user)
+		self.fill_cart()
+		self.choose_address()
+
+		response = self.client.post(reverse('orders:pay'), follow=True)
+
+		self.assertEqual(response.redirect_chain, [(reverse('orders:review'), 302)])
+		self.assertContains(response, 'اتصال به درگاه پرداخت ممکن نشد. سفارش ثبت شد؛ دوباره تلاش کنید.')
+		self.assertEqual(Order.objects.filter(user=self.user).count(), 1)
+		self.assertEqual(Payment.objects.count(), 0)
+
+	def test_double_clicking_pay_opens_one_transaction_not_two(self):
+		self.client.force_login(self.user)
+		self.fill_cart(quantity=2)
+		self.choose_address()
+
+		first = self.client.post(reverse('orders:pay'))
+		second = self.client.post(reverse('orders:pay'))
+
+		self.assertEqual(Order.objects.filter(user=self.user).count(), 1)
+		self.assertEqual(Payment.objects.count(), 1)
+		self.assertEqual(first['Location'], second['Location'])
+
+	def test_changing_the_cart_opens_a_fresh_transaction(self):
+		self.client.force_login(self.user)
+		cart = self.fill_cart(quantity=2)
+		self.choose_address()
+		self.client.post(reverse('orders:pay'))
+
+		CartItem.objects.filter(cart=cart).update(quantity=1)
+		self.client.post(reverse('orders:pay'))
+
+		self.assertEqual(Order.objects.filter(user=self.user).count(), 2)
+		self.assertEqual(Payment.objects.count(), 2)
 
 	def test_successful_callback_marks_order_paid_and_decrements_stock(self):
 		self.client.force_login(self.user)
