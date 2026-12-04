@@ -9,15 +9,8 @@
 
   <div class="form-field">
     <label>شمارهٔ همراه</label>
-    <p>
-      {{ user.phone|default:'—'|persian_digits }}
-      {% if user.phone_verified %}
-        <span class="status-chip">تأیید شده</span>
-      {% else %}
-        <span class="status-chip status-none">تأیید نشده</span>
-      {% endif %}
-    </p>
-    <div class="field-help">شمارهٔ همراه و تأیید آن از این صفحه قابل ویرایش نیستند.</div>
+    <p>{{ user.phone|default:'—'|persian_digits }}</p>
+    <div class="field-help">شمارهٔ همراه از این صفحه قابل ویرایش نیست.</div>
   </div>
 
   <section class="coach-status" aria-label="درصد تکمیل پروفایل">

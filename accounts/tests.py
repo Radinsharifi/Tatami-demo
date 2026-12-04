@@ -542,9 +542,9 @@ class ProfileEditPageTests(TestCase):
 		# The form exposes no account id, so nothing in it can retarget a save.
 		self.assertNotContains(response, 'name="id"')
 		self.assertNotContains(response, 'name="user"')
-		# Two of seven points: name and city, but no image, no OTP proof and
-		# no student fields yet.
-		self.assertEqual(response.context['completion_percent'], 28)
+		# Two of six points: name and city, but no image and no student
+		# fields yet.
+		self.assertEqual(response.context['completion_percent'], 33)
 		self.assertEqual(len(response.context['completion_rows']), 2)
 
 	def test_guest_is_sent_to_login_with_next_preserved(self):
@@ -659,7 +659,6 @@ class ProfileEditPageTests(TestCase):
 			'id': other.pk,
 			'pk': other.pk,
 			'phone': other.phone,
-			'phone_verified': 'on',
 		})
 
 		self.assertRedirects(response, reverse('account'))
@@ -667,12 +666,10 @@ class ProfileEditPageTests(TestCase):
 		self.assertEqual(other.first_name, 'دیگری')
 		self.assertEqual(other.city, 'تبریز')
 		self.assertEqual(other.student_profile.discipline, 'کشتی')
-		self.assertFalse(other.phone_verified)
 		owner = get_user_model().objects.get(pk=owner.pk)
 		self.assertEqual(owner.first_name, 'نام تازه')
 		self.assertEqual(owner.city, 'اصفهان')
 		self.assertEqual(owner.phone, self.phone)
-		self.assertFalse(owner.phone_verified)
 
 
 class ProfileRoleBranchTests(TestCase):
@@ -745,14 +742,13 @@ class PhoneVerifiedTests(TestCase):
 		_, code = FakeSMSBackend.messages[-1]
 		return self.client.post(reverse('phone_auth:verify_otp'), {'code': code})
 
-	def test_otp_verification_marks_the_number_verified(self):
+	def test_otp_verification_signs_the_user_in(self):
 		self.verify_by_sms()
 
 		user = get_user_model().objects.get(phone=self.phone)
-		self.assertTrue(user.phone_verified)
 		self.assertEqual(int(self.client.session['_auth_user_id']), user.pk)
 
-	def test_password_login_never_marks_the_number_verified(self):
+	def test_password_login_still_works_for_legacy_accounts(self):
 		get_user_model().objects.create_user(
 			phone=self.phone,
 			password=self.password,
@@ -765,7 +761,6 @@ class PhoneVerifiedTests(TestCase):
 		})
 
 		self.assertRedirects(response, reverse('account'))
-		self.assertFalse(get_user_model().objects.get(phone=self.phone).phone_verified)
 
 	def test_existing_admin_created_account_is_picked_up_by_otp(self):
 		# An account made through the staff route already holds this phone and
@@ -792,7 +787,6 @@ class PhoneVerifiedTests(TestCase):
 
 		user = get_user_model().objects.get(phone=self.phone)
 		self.assertEqual(user.role, get_user_model().Role.COACH)
-		self.assertTrue(user.phone_verified)
 		self.assertEqual(get_user_model().objects.filter(phone=self.phone).count(), 1)
 
 
@@ -804,24 +798,20 @@ class UserAdminProfileFieldsTests(TestCase):
 		)
 		self.client.force_login(self.staff)
 
-	def test_changelist_shows_the_verification_column(self):
+	def test_changelist_renders(self):
 		get_user_model().objects.create_user(phone='09120000191')
 
 		response = self.client.get(reverse('admin:accounts_user_changelist'))
 
 		self.assertEqual(response.status_code, 200)
-		self.assertContains(response, 'شماره تأییدشده')
 
-	def test_change_form_renders_image_and_readonly_verification(self):
+	def test_change_form_renders_image(self):
 		user = get_user_model().objects.create_user(phone='09120000192')
 
 		response = self.client.get(reverse('admin:accounts_user_change', args=[user.pk]))
 
 		self.assertEqual(response.status_code, 200)
 		self.assertContains(response, 'name="image"')
-		self.assertContains(response, 'شماره تأییدشده')
-		# OTP proof is readonly, so the admin never gets an input for it.
-		self.assertNotContains(response, 'name="phone_verified"')
 
 
 class ProfileFactsRegistryTests(TestCase):

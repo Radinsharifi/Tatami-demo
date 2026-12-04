@@ -1,5 +1,8 @@
 from django.contrib import admin
+from django.urls import reverse
 from django_jalali.admin.filters import JDateFieldListFilter
+
+from accounts.admin_links import register as register_links
 
 from .models import Provider, ServiceCategory, ServiceRequest
 from .services import send_request_notification
@@ -53,8 +56,10 @@ class ServiceRequestAdmin(admin.ModelAdmin):
 
 	list_display = ('provider', 'phone', 'status', 'notified', 'created_at')
 	list_filter = ('status', 'notified', ('created_at', JDateFieldListFilter))
-	search_fields = ('phone', 'message', 'provider__name')
+	search_fields = ('phone', 'message', 'provider__name', 'requester__phone')
+	list_select_related = ('provider', 'requester')
 	list_editable = ('status',)
+	autocomplete_fields = ('provider',)
 	readonly_fields = ('provider', 'requester', 'phone', 'message', 'idempotency_key', 'notified', 'created_at')
 	actions = ('resend_notification',)
 
@@ -86,3 +91,12 @@ class ServiceRequestAdmin(admin.ModelAdmin):
 	def has_add_permission(self, request):
 		# Requests come from the site, never from a blank admin form.
 		return False
+
+
+@register_links
+def _service_request_relations(user):
+	return [{
+		'label': 'درخواست‌های خدمات',
+		'count': ServiceRequest.objects.filter(requester=user).count(),
+		'url': reverse('admin:providers_servicerequest_changelist') + f'?q={user.phone}',
+	}]

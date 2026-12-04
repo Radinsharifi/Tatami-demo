@@ -19,11 +19,6 @@ class User(AbstractUser):
 	# Avatars are public, so the default storage is enough; coach certificates
 	# are the private case and use PrivateUploadStorage instead.
 	image = models.ImageField('تصویر پروفایل', upload_to='avatars/%Y/%m/', blank=True)
-	# Invariant: only `auth_services.verify_otp` may write this flag. It records
-	# that the holder proved the number with an SMS code, so password login must
-	# never set it. There is deliberately no backfill migration: existing rows
-	# stay False and flip on the user's next OTP login.
-	phone_verified = models.BooleanField('شماره تأییدشده', default=False)
 	# Cached Sum(GemTransaction.amount). Never edited directly; the gems service
 	# keeps it in step with the ledger inside the same transaction.
 	gem_balance = models.PositiveIntegerField('موجودی جم', default=0, editable=False)

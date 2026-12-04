@@ -1,9 +1,12 @@
 from django.contrib import admin
 from django.contrib.contenttypes.models import ContentType
 from django.db.models import Q
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
 from django_jalali.admin.filters import JDateFieldListFilter
+
+from accounts.admin_links import register as register_links
 
 from .models import LINKABLE, BlogCategory, BlogTag, Post, PostReference
 
@@ -79,7 +82,9 @@ class PostAdmin(admin.ModelAdmin):
 	list_display = ('title', 'category', 'author', 'is_published', 'published_at', 'updated_at')
 	list_editable = ('is_published',)
 	list_filter = ('is_published', 'category', ('published_at', JDateFieldListFilter))
-	search_fields = ('title', 'slug', 'excerpt', 'body', 'tags__name')
+	search_fields = ('title', 'slug', 'excerpt', 'body', 'tags__name', 'author__phone')
+	list_select_related = ('category', 'author')
+	autocomplete_fields = ('category', 'author')
 	fields = (
 		'title',
 		'slug',
@@ -109,3 +114,12 @@ class PostAdmin(admin.ModelAdmin):
 		if not obj.author_id:
 			obj.author = request.user
 		super().save_model(request, obj, form, change)
+
+
+@register_links
+def _post_relations(user):
+	return [{
+		'label': 'یادداشت‌های وبلاگ',
+		'count': Post.objects.filter(author=user).count(),
+		'url': reverse('admin:blog_post_changelist') + f'?q={user.phone}',
+	}]

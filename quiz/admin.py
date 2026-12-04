@@ -1,7 +1,10 @@
 from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.forms.models import BaseInlineFormSet
+from django.urls import reverse
 from django.utils.text import slugify
+
+from accounts.admin_links import register as register_links
 
 from .models import Choice, Question, Quiz, QuizAttempt, QuizCategory
 
@@ -59,6 +62,19 @@ class ChoiceInline(admin.TabularInline):
 	formset = ChoiceInlineFormSet
 
 
+class QuizAttemptInline(admin.TabularInline):
+	"""Read-only results nested under the quiz they belong to."""
+
+	model = QuizAttempt
+	extra = 0
+	fields = ('user', 'status', 'correct_count', 'total', 'score', 'completed_at')
+	readonly_fields = fields
+	can_delete = False
+
+	def has_add_permission(self, request, obj=None):
+		return False
+
+
 @admin.register(Question)
 class QuestionAdmin(admin.ModelAdmin):
 	"""Where choices are actually edited, next to the question they belong to."""
@@ -66,6 +82,8 @@ class QuestionAdmin(admin.ModelAdmin):
 	list_display = ('text', 'quiz', 'order')
 	list_filter = ('quiz',)
 	search_fields = ('text', 'quiz__title')
+	list_select_related = ('quiz',)
+	autocomplete_fields = ('quiz',)
 	fields = ('quiz', 'order', 'text', 'explanation')
 	inlines = (ChoiceInline,)
 
@@ -85,6 +103,8 @@ class QuizAdmin(admin.ModelAdmin):
 	list_filter = ('status', 'category', 'show_correct_answers')
 	search_fields = ('title', 'slug', 'description')
 	list_editable = ('status',)
+	list_select_related = ('category',)
+	autocomplete_fields = ('category',)
 	fields = (
 		'title',
 		'slug',
@@ -99,7 +119,7 @@ class QuizAdmin(admin.ModelAdmin):
 		'updated_at',
 	)
 	readonly_fields = ('created_at', 'updated_at')
-	inlines = (QuestionInline,)
+	inlines = (QuestionInline, QuizAttemptInline)
 
 	def save_model(self, request, obj, form, change):
 		# An empty slug is derived from the title, Persian letters included,
@@ -134,11 +154,26 @@ class QuizAttemptAdmin(admin.ModelAdmin):
 	)
 	list_filter = ('status', 'quiz')
 	search_fields = ('user__phone', 'quiz__title')
+	list_select_related = ('user', 'quiz')
 	readonly_fields = (
 		'quiz', 'user', 'status', 'question_ids', 'answers',
 		'correct_count', 'total', 'score', 'created_at', 'completed_at',
 	)
 
+	def get_model_perms(self, request):
+		# Nested under the quiz as an inline; the changelist URL still works
+		# (the user hub links to it), it just leaves the index.
+		return {}
+
 	def has_add_permission(self, request):
 		# Attempts are written by the taking flow, never by a blank form.
 		return False
+
+
+@register_links
+def _quiz_relations(user):
+	return [{
+		'label': 'نتایج آزمون‌ها',
+		'count': QuizAttempt.objects.filter(user=user).count(),
+		'url': reverse('admin:quiz_quizattempt_changelist') + f'?q={user.phone}',
+	}]

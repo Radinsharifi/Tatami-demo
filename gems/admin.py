@@ -2,7 +2,10 @@ from uuid import uuid4
 
 from django import forms
 from django.contrib import admin
+from django.urls import reverse
 from django_jalali.admin.filters import JDateFieldListFilter
+
+from accounts.admin_links import register as register_links
 
 from .models import GemReason, GemRule, GemTransaction
 from .services import InsufficientGems, balance_of, recalculate
@@ -36,6 +39,8 @@ class GemTransactionAdmin(admin.ModelAdmin):
 	list_display = ('user', 'amount', 'reason', 'note', 'created_by', 'ref_type', 'ref_id', 'created_at')
 	list_filter = ('reason', 'created_by', ('created_at', JDateFieldListFilter))
 	search_fields = ('user__phone', 'ref_id', 'note')
+	list_select_related = ('user', 'created_by')
+	autocomplete_fields = ('user',)
 	# Rows are not clickable: every link would open the change view, which is
 	# read-only by design — the columns carry the whole history.
 	list_display_links = ()
@@ -129,3 +134,12 @@ class GemTransactionAdmin(admin.ModelAdmin):
 		# Repairs the cached balance from the ledger — `gem_balance` is never
 		# updated by hand, only through `recalculate()`.
 		recalculate(obj.user)
+
+
+@register_links
+def _gem_relations(user):
+	return [{
+		'label': 'سابقهٔ جم‌ها',
+		'count': GemTransaction.objects.filter(user=user).count(),
+		'url': reverse('admin:gems_gemtransaction_changelist') + f'?q={user.phone}',
+	}]

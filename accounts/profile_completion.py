@@ -28,12 +28,10 @@ def register(role, fn):
 
 
 def _common(user):
-	# One point per item; `phone_verified` only counts after an OTP login.
 	items = (
 		bool(user.first_name),
 		bool(user.city),
 		bool(user.image),
-		bool(user.phone_verified),
 	)
 	return sum(items), len(items)
 

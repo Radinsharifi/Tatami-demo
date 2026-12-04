@@ -819,6 +819,12 @@ class AdminTests(TestCase):
 				'questions-INITIAL_FORMS': '0',
 				'questions-MIN_NUM_FORMS': '0',
 				'questions-MAX_NUM_FORMS': '1000',
+				# QuizAttemptInline lives on the quiz too; its formset needs
+				# management data or the POST re-renders as invalid.
+				'attempts-TOTAL_FORMS': '0',
+				'attempts-INITIAL_FORMS': '0',
+				'attempts-MIN_NUM_FORMS': '0',
+				'attempts-MAX_NUM_FORMS': '1000',
 				'_save': 'ذخیره',
 			},
 		)

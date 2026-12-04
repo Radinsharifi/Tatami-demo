@@ -1,0 +1,23 @@
+{% extends 'admin/change_form.html' %}
+
+{% block after_field_sets %}
+  {% if related_links %}
+  <fieldset class="module aligned">
+    <h2>رکوردهای وابسته</h2>
+    <table id="related-records">
+      <thead>
+        <tr><th>مورد</th><th>تعداد</th></tr>
+      </thead>
+      <tbody>
+        {% for row in related_links %}
+        <tr>
+          <td><a href="{{ row.url }}">{{ row.label }}</a></td>
+          <td>{{ row.count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </fieldset>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}

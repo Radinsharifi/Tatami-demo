@@ -1,5 +1,8 @@
 from django.contrib import admin
+from django.urls import reverse
 from django_jalali.admin.filters import JDateFieldListFilter
+
+from accounts.admin_links import register as register_links
 
 from .forms import GymAdminForm, GymWorkingHourFormSet
 from .models import Gym, GymWorkingHour
@@ -24,7 +27,9 @@ class GymAdmin(admin.ModelAdmin):
 	form = GymAdminForm
 	list_display = ('name', 'phone', 'status', 'owner', 'created_at')
 	list_filter = ('status', ('created_at', JDateFieldListFilter))
-	search_fields = ('name', 'phone', 'address')
+	search_fields = ('name', 'phone', 'address', 'owner__phone')
+	list_select_related = ('owner',)
+	autocomplete_fields = ('owner',)
 	fields = (
 		'name',
 		'phone',
@@ -49,3 +54,12 @@ class GymAdmin(admin.ModelAdmin):
 		# Days the admin left blank get the defaults, so every club ends up
 		# with its seven weekly rows no matter how the form was filled.
 		ensure_working_hours(form.instance)
+
+
+@register_links
+def _gym_relations(user):
+	return [{
+		'label': 'باشگاه‌های مالک',
+		'count': Gym.objects.filter(owner=user).count(),
+		'url': reverse('admin:gyms_gym_changelist') + f'?q={user.phone}',
+	}]

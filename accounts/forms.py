@@ -174,8 +174,8 @@ class ProfileEditForm(forms.ModelForm):
     """Edit the signed-in user's own profile; no user id is ever a field.
 
     The view always binds it to `request.user`, so a posted id cannot retarget
-    the save. `phone` and `phone_verified` are deliberately absent: the number
-    is identity and the flag is OTP proof, neither may change here.
+    the save. `phone` is deliberately absent: the number is identity and
+    never changes here.
     """
 
     class Meta:

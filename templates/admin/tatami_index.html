@@ -1,0 +1,23 @@
+{% extends 'admin/index.html' %}
+
+{% block content %}
+<div id="content-main">
+  <div class="module" id="workbench">
+    <h2>کارهای در انتظار</h2>
+    <table>
+      <thead>
+        <tr><th>مورد</th><th>تعداد</th></tr>
+      </thead>
+      <tbody>
+        {% for card in workbench %}
+        <tr>
+          <td><a href="{{ card.url }}">{{ card.label }}</a></td>
+          <td>{{ card.count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include 'admin/app_list.html' with app_list=app_list show_changelinks=True %}
+</div>
+{% endblock %}
