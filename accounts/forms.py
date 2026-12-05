@@ -71,8 +71,13 @@ class OTPVerifyForm(forms.Form):
 
     def clean_code(self):
         code = self.cleaned_data['code'].translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'))
-        if not re.fullmatch(r'\d{5}', code):
-            raise forms.ValidationError('کد باید پنج رقم باشد.')
+        # The length is chosen in the MeliPayamak panel, not here, so a range
+        # is accepted rather than one fixed width: pinning it would break
+        # login on the day the panel setting changes (it already went 5 → 6).
+        # Verification itself is an exact hash comparison, and a wrong length
+        # still costs one of the five attempts plus the rate limits.
+        if not re.fullmatch(r'\d{4,8}', code):
+            raise forms.ValidationError('کد باید بین چهار تا هشت رقم باشد.')
         return code
 
 

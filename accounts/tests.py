@@ -1,8 +1,11 @@
 import io
 from datetime import timedelta
+from unittest import mock
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.contrib.auth.models import Group
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -13,12 +16,14 @@ from django.utils import timezone
 from django.utils.http import urlencode
 import jdatetime
 from PIL import Image
+import requests
 
+from .auth_services import send_otp
 from .models import OTPCode, SignupLead, StudentProfile
 from .phone import normalize_iranian_phone
 from .profile_completion import breakdown, percent
 from .profile_facts import facts
-from .sms import FakeSMSBackend
+from .sms import FakeSMSBackend, MeliPayamakError, MeliPayamakSMSBackend
 
 
 class UserRoleTests(TestCase):
@@ -894,4 +899,162 @@ class ProfileFactsRegistryTests(TestCase):
 		self.assertTemplateUsed(response, 'accounts/profile.html')
 		self.assertIn('profile_facts', response.context)
 		self.assertEqual(response.context['profile_facts'], [])
+
+
+@override_settings(
+	SMS_BACKEND='accounts.sms.MeliPayamakSMSBackend',
+	MELIPAYAMAK_OTP_URL='https://console.melipayamak.com/api/send/otp/test-console-key',
+	MELIPAYAMAK_ADVANCED_URL='https://console.melipayamak.com/api/send/advanced/test-console-key',
+	MELIPAYAMAK_SENDER='50004001166638',
+)
+class MeliPayamakBackendTests(TestCase):
+	"""The console contract, pinned to what the live API really answers.
+
+	The response shapes below are not invented: the gateway returns HTTP 200
+	for a refused send and 400 for an unknown key, so a status-code check
+	would pass while nothing is delivered. Only a `code` or a non-empty
+	`recIds` in the body means a message went out.
+	"""
+
+	phone = '09123456789'
+
+	def setUp(self):
+		cache.clear()
+
+	def mock_post(self, status_code=200, payload=None, side_effect=None):
+		patcher = mock.patch('accounts.sms.requests.post')
+		self.addCleanup(patcher.stop)
+		post = patcher.start()
+		if side_effect is not None:
+			post.side_effect = side_effect
+		else:
+			response = mock.Mock()
+			response.status_code = status_code
+			response.json.return_value = payload
+			post.return_value = response
+		return post
+
+	def test_the_gateway_generated_code_is_what_comes_back(self):
+		self.mock_post(payload={'code': '711270', 'status': 'عملیات موفق'})
+
+		code = MeliPayamakSMSBackend().send_otp(self.phone, '00000')
+
+		self.assertEqual(code, '711270')
+
+	def test_the_request_targets_the_configured_otp_address(self):
+		post = self.mock_post(payload={'code': '711270', 'status': 'عملیات موفق'})
+
+		MeliPayamakSMSBackend().send_otp(self.phone, '00000')
+
+		post.assert_called_once_with(
+			settings.MELIPAYAMAK_OTP_URL,
+			json={'to': self.phone},
+			timeout=MeliPayamakSMSBackend.timeout,
+		)
+
+	def test_an_otp_answer_without_a_code_is_a_failure(self):
+		self.mock_post(payload={'status': 'مستلزم تنظیم و تأیید مدیر'})
+
+		with self.assertRaisesMessage(MeliPayamakError, 'مستلزم تنظیم و تأیید مدیر'):
+			MeliPayamakSMSBackend().send_otp(self.phone, '00000')
+
+	def test_a_rejected_request_carries_the_gateway_message(self):
+		self.mock_post(status_code=400, payload={'status': 'کلید کنسول معتبر نیست'})
+
+		with self.assertRaisesMessage(MeliPayamakError, 'کلید کنسول معتبر نیست'):
+			MeliPayamakSMSBackend().send_otp(self.phone, '00000')
+
+	def test_send_text_posts_a_recipient_list_and_the_sender_line(self):
+		post = self.mock_post(payload={'recIds': [4613589777348715441], 'status': 'عملیات موفق'})
+
+		MeliPayamakSMSBackend().send_text(self.phone, 'سلام')
+
+		post.assert_called_once_with(
+			settings.MELIPAYAMAK_ADVANCED_URL,
+			json={'from': '50004001166638', 'to': [self.phone], 'text': 'سلام'},
+			timeout=MeliPayamakSMSBackend.timeout,
+		)
+
+	def test_send_text_fails_when_no_receipt_comes_back(self):
+		# HTTP 200 and still nothing sent: this is exactly how `send/simple`
+		# answers a payload that validated perfectly.
+		self.mock_post(payload={'status': 'ارسال نشده'})
+
+		with self.assertRaisesMessage(MeliPayamakError, 'ارسال نشده'):
+			MeliPayamakSMSBackend().send_text(self.phone, 'سلام')
+
+	def test_the_console_key_never_reaches_an_error_message(self):
+		self.mock_post(side_effect=requests.ConnectionError(
+			'connection refused: /api/send/otp/test-console-key'
+		))
+
+		with self.assertRaises(MeliPayamakError) as caught:
+			MeliPayamakSMSBackend().send_otp(self.phone, '00000')
+
+		self.assertNotIn('test-console-key', str(caught.exception))
+		# `from None`: chaining would print the original message — key and
+		# all — into whatever log catches this.
+		self.assertIsNone(caught.exception.__cause__)
+
+	def test_a_missing_address_is_a_configuration_error(self):
+		with override_settings(MELIPAYAMAK_OTP_URL=''):
+			with self.assertRaises(ImproperlyConfigured):
+				MeliPayamakSMSBackend().send_otp(self.phone, '00000')
+
+	def test_the_stored_hash_is_for_the_code_the_gateway_sent(self):
+		self.mock_post(payload={'code': '711270', 'status': 'عملیات موفق'})
+
+		otp = send_otp(self.phone)
+
+		self.assertTrue(otp.verify('711270'))
+		self.assertFalse(otp.verify('00000'))
+
+	def test_a_six_digit_gateway_code_logs_the_user_in(self):
+		"""The width is set in the MeliPayamak panel, so the form pins none."""
+		self.mock_post(payload={'code': '711270', 'status': 'عملیات موفق'})
+		self.client.post(reverse('phone_auth:sms_login'), {
+			'phone': self.phone,
+			'role': 'student',
+			'next_url': '',
+		})
+
+		response = self.client.post(reverse('phone_auth:verify_otp'), {'code': '711270'})
+
+		self.assertEqual(response.status_code, 302)
+		self.assertEqual(response.url, reverse('phone_auth:complete_profile'))
+		self.assertTrue(get_user_model().objects.filter(phone=self.phone).exists())
+
+	def test_a_code_outside_the_supported_range_is_a_field_error(self):
+		self.mock_post(payload={'code': '711270', 'status': 'عملیات موفق'})
+		self.client.post(reverse('phone_auth:sms_login'), {
+			'phone': self.phone,
+			'role': 'student',
+			'next_url': '',
+		})
+
+		response = self.client.post(reverse('phone_auth:verify_otp'), {'code': '123'})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'کد باید بین چهار تا هشت رقم باشد.')
+
+	def test_a_failed_send_writes_no_otp_behind(self):
+		self.mock_post(payload={'status': 'ارسال نشده'})
+
+		with self.assertRaises(MeliPayamakError):
+			send_otp(self.phone)
+
+		self.assertFalse(OTPCode.objects.filter(phone=self.phone).exists())
+
+	def test_a_gateway_failure_is_a_form_error_not_a_500(self):
+		self.mock_post(payload={'status': 'ارسال نشده'})
+
+		response = self.client.post(reverse('phone_auth:sms_login'), {
+			'phone': self.phone,
+			'role': 'student',
+			'next_url': '',
+		})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertContains(response, 'ارسال پیامک با خطا مواجه شد.')
+		self.assertFalse(OTPCode.objects.filter(phone=self.phone).exists())
 

@@ -23,6 +23,7 @@ from .forms import (
 from .models import StudentProfile, User
 from .profile_completion import breakdown, missing, percent
 from .profile_facts import facts
+from .sms import SMSDeliveryError
 
 
 def register(request):
@@ -98,6 +99,8 @@ def phone_login(request):
 				form.add_error('phone', 'برای ارسال دوبارهٔ کد کمی صبر کنید.')
 			except ImproperlyConfigured:
 				form.add_error(None, 'ارسال پیامک در این محیط پیکربندی نشده است.')
+			except SMSDeliveryError:
+				form.add_error(None, 'ارسال پیامک با خطا مواجه شد. کمی بعد دوباره تلاش کنید.')
 			else:
 				request.session['otp_phone'] = phone
 				request.session['otp_role'] = role
@@ -134,6 +137,12 @@ def send_otp_view(request):
 			'form': OTPVerifyForm(),
 			'phone_hint': f'****{phone[-4:]}',
 			'error': 'ارسال پیامک در این محیط پیکربندی نشده است.',
+		})
+	except SMSDeliveryError:
+		return render(request, 'accounts/otp_verify.html', {
+			'form': OTPVerifyForm(),
+			'phone_hint': f'****{phone[-4:]}',
+			'error': 'ارسال پیامک با خطا مواجه شد. کمی بعد دوباره تلاش کنید.',
 		})
 	return redirect('phone_auth:verify_otp')
 
@@ -221,6 +230,8 @@ def password_reset(request):
 				form.add_error('phone', 'برای ارسال دوبارهٔ کد کمی صبر کنید.')
 			except ImproperlyConfigured:
 				form.add_error(None, 'ارسال پیامک در این محیط پیکربندی نشده است.')
+			except SMSDeliveryError:
+				form.add_error(None, 'ارسال پیامک با خطا مواجه شد. کمی بعد دوباره تلاش کنید.')
 			else:
 				request.session['reset_phone'] = phone
 				return redirect('phone_auth:password_reset_confirm')

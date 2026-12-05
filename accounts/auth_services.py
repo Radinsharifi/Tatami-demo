@@ -60,20 +60,20 @@ def send_otp(phone, ip_address=None):
 		raise ImproperlyConfigured('Configure SMS_BACKEND before enabling OTP outside development.')
 
 	code = f'{secrets.randbelow(100_000):05d}'
+	# Send first: a gateway may generate the code itself (MeliPayamak does,
+	# and returns it in the response), and that value is the one the user
+	# will actually receive, so it has to be known before the row is hashed.
+	# Nothing is written until delivery succeeds, and a failed send leaves
+	# any earlier, still-valid code alone.
+	backend = import_string(backend_path)()
+	code = backend.send_otp(phone, code) or code
 	OTPCode.objects.filter(phone=phone, is_used=False).update(is_used=True)
-	otp = OTPCode.objects.create(
+	return OTPCode.objects.create(
 		phone=phone,
 		code_hash=OTPCode.digest(phone, code),
 		ip_address=ip_address,
 		expires_at=timezone.now() + timedelta(seconds=120),
 	)
-	try:
-		backend = import_string(backend_path)()
-		backend.send_otp(phone, code)
-	except Exception:
-		otp.delete()
-		raise
-	return otp
 
 
 def consume_otp(phone, code):

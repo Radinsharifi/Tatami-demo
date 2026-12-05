@@ -68,6 +68,13 @@ SMS_BACKEND = config(
     'SMS_BACKEND',
     default='accounts.sms.ConsoleSMSBackend' if DEBUG else '',
 )
+# MeliPayamak console REST API. Each method has its own address, copied from
+# console.melipayamak.com, whose last path segment is the console key — so the
+# key lives in the URL and never in code. MELIPAYAMAK_SENDER is the sender line
+# the panel issued (a "5000..." number) and only `send/advanced` needs it.
+MELIPAYAMAK_OTP_URL = config('MELIPAYAMAK_OTP_URL', default='')
+MELIPAYAMAK_ADVANCED_URL = config('MELIPAYAMAK_ADVANCED_URL', default='')
+MELIPAYAMAK_SENDER = config('MELIPAYAMAK_SENDER', default='')
 PAYMENT_GATEWAY = config(
     'PAYMENT_GATEWAY',
     default='orders.gateways.mock.MockGateway',

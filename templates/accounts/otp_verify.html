@@ -5,7 +5,7 @@
 <main class="page-main auth-main">
   <p class="eyebrow">تأیید شمارهٔ همراه</p>
   <h1 class="page-title">کد را وارد کن</h1>
-  <p class="page-copy">کد پنج‌رقمی برای شمارهٔ {{ phone_hint }} ارسال شد و تا دو دقیقه معتبر است.</p>
+  <p class="page-copy">کد تأیید برای شمارهٔ {{ phone_hint }} ارسال شد و تا دو دقیقه معتبر است.</p>
   {% if error %}<p class="field-error">{{ error }}</p>{% endif %}
   <form class="auth-form" method="post" action="{% url 'phone_auth:verify_otp' %}">
     {% csrf_token %}
