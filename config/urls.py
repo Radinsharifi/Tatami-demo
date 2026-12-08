@@ -22,7 +22,10 @@ from django.views.generic import TemplateView
 
 from accounts import views as account_views
 
+from .tatami_coach_auth import coach_identity
+
 urlpatterns = [
+    path("internal/training/coach-identity/", coach_identity, name="training_coach_identity"),
     path('', TemplateView.as_view(template_name='pages/home.html'), name='home'),
     path('coaches/', include('coaches.urls')),
     path('store/', include('store.urls')),

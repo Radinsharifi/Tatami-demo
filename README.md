@@ -62,3 +62,15 @@ Members sign in at `/auth/login/` with a phone number and a five-digit code; the
 The product catalog JSON and local image mapping are not currently in the workspace, so the catalog is empty and no product data has been invented. The currency is Toman. `SHIPPING_FLAT_RATE` defaults to a placeholder 50,000 until the real flat price is confirmed. There is no real payment provider yet: `PAYMENT_GATEWAY` points at the mock, which refuses to run unless `PAYMENT_ALLOW_MOCK` is enabled. Coach revenue share and payouts, a gem spend surface (checkout does not discount with gems yet), club geo search, and online booking or direct payment for specialized-service requests (the flow only records the request and texts the provider) are not implemented. There is also no real SMS gateway: `SMS_BACKEND` is unset or points at the console/fake backend, so OTP codes and service-request notifications are logged instead of sent until a provider and key are configured.
 
 For frontend/backend route, form, template, and collaboration conventions, see [FRONTEND_BACKEND_HANDOFF.md](FRONTEND_BACKEND_HANDOFF.md).
+## Tatami Training coach sign-in
+
+The Android training service authenticates coaches through
+`POST /internal/training/coach-identity/`. It uses the existing Django
+account, password and active coach role. No database migration is required.
+
+Set `TATAMI_TRAINING_BRIDGE_KEY` to the same random secret of at least
+32 characters in the Django and training service process environments.
+Restart both processes after configuring it. Set `TATAMI_COACH_AUTH_URL`
+on the training service to the full HTTPS Django endpoint. Expose the
+training service through its own HTTPS origin and set that origin as
+`TATAMI_APP_SERVER` when building the Android app.
