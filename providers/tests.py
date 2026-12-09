@@ -1,7 +1,8 @@
 import uuid
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
@@ -571,6 +572,57 @@ class NotificationFallbackTests(TestCase):
 		self.assertIn('تاتامی پلاس', body)
 		self.assertIn('09120000030', body)
 		self.assertIn('رزرو برای شنبه', body)
+
+
+# Speaks both routes so the preference between them can be observed, and
+# mirrors the live backend by refusing to send without a configured body.
+SHARED_SENT = []
+SHARED_TEXTS = []
+
+
+class TemplateBackend:
+	def send_shared(self, phone, body_id=None, arg=''):
+		body_id = body_id or settings.MELIPAYAMAK_BODY_ID
+		if not body_id:
+			raise ImproperlyConfigured('MeliPayamak body template is not configured.')
+		SHARED_SENT.append((phone, arg))
+		return [1]
+
+	def send_text(self, phone, message):
+		SHARED_TEXTS.append((phone, message))
+		return [2]
+
+
+@override_settings(SMS_BACKEND='providers.tests.TemplateBackend', MELIPAYAMAK_BODY_ID=613279)
+class SharedTemplateTests(TestCase):
+	"""The provider notification goes out as an approved template."""
+
+	def setUp(self):
+		SHARED_SENT.clear()
+		SHARED_TEXTS.clear()
+		self.provider = make_provider()
+		self.request = ServiceRequest.objects.create(
+			provider=self.provider,
+			phone='09120000031',
+		)
+
+	def test_the_requesters_number_is_the_templates_placeholder(self):
+		# Only the requester's phone travels: the wording itself lives in
+		# the console, pre-approved, which is the point of the route.
+		self.assertTrue(send_request_notification(self.request))
+
+		self.assertEqual(SHARED_SENT, [(self.provider.phone, '09120000031')])
+		self.assertEqual(SHARED_TEXTS, [])
+
+	def test_a_missing_body_falls_back_to_the_readable_text(self):
+		# An unconfigured template must not cost the notification: the
+		# readable free-text route still carries it.
+		with override_settings(MELIPAYAMAK_BODY_ID=0):
+			self.assertTrue(send_request_notification(self.request))
+
+		self.assertEqual(SHARED_SENT, [])
+		self.assertEqual(len(SHARED_TEXTS), 1)
+		self.assertIn('09120000031', SHARED_TEXTS[0][1])
 
 
 class AdminTests(TestCase):

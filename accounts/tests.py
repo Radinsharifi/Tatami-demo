@@ -983,6 +983,103 @@ class MeliPayamakBackendTests(TestCase):
 		with self.assertRaisesMessage(MeliPayamakError, 'ارسال نشده'):
 			MeliPayamakSMSBackend().send_text(self.phone, 'سلام')
 
+	def test_send_text_returns_the_receipt_ids(self):
+		# A receipt is the only handle on a message once it has left, and
+		# without one there is nothing to hand to `delivery_status`.
+		self.mock_post(payload={'recIds': [4613589777348715441], 'status': 'عملیات موفق'})
+
+		rec_ids = MeliPayamakSMSBackend().send_text(self.phone, 'سلام')
+
+		self.assertEqual(rec_ids, [4613589777348715441])
+
+	def test_send_shared_posts_a_template_body_to_the_shared_address(self):
+		# `send/shared` differs from `send/advanced` in both the shape of the
+		# address and the payload: `to` is a plain string and the text is a
+		# body id, because the wording is approved in the console ahead of
+		# time — which is what lets it past number-level filtering.
+		post = self.mock_post(payload={'recIds': [4915136563476801167], 'status': 'عملیات موفق'})
+
+		rec_ids = MeliPayamakSMSBackend().send_shared(self.phone, 613279, 'سلام')
+
+		post.assert_called_once_with(
+			'https://console.melipayamak.com/api/send/shared/test-console-key',
+			json={'bodyId': 613279, 'to': self.phone, 'args': ['سلام']},
+			timeout=MeliPayamakSMSBackend.timeout,
+		)
+		self.assertEqual(rec_ids, [4915136563476801167])
+
+	def test_send_shared_without_an_argument_sends_an_empty_list(self):
+		post = self.mock_post(payload={'recIds': [1], 'status': 'عملیات موفق'})
+
+		MeliPayamakSMSBackend().send_shared(self.phone, 613279)
+
+		self.assertEqual(post.call_args.kwargs['json']['args'], [])
+
+	def test_send_shared_fails_when_no_receipt_comes_back(self):
+		self.mock_post(payload={'status': 'ارسال نشده'})
+
+		with self.assertRaisesMessage(MeliPayamakError, 'ارسال نشده'):
+			MeliPayamakSMSBackend().send_shared(self.phone, 613279)
+
+	def test_send_shared_defaults_to_the_configured_body(self):
+		# No caller carries an id: MELIPAYAMAK_BODY_ID is the one place it
+		# is decided, so rotating the template means editing .env only.
+		post = self.mock_post(payload={'recIds': [1], 'status': 'عملیات موفق'})
+
+		with override_settings(MELIPAYAMAK_BODY_ID=613279):
+			MeliPayamakSMSBackend().send_shared(self.phone, arg='سلام')
+
+		self.assertEqual(post.call_args.kwargs['json']['bodyId'], 613279)
+
+	def test_send_shared_without_a_body_is_a_configuration_error(self):
+		# 0 means "not configured" and must never reach the gateway as
+		# bodyId 0, which would be an arbitrary template.
+		with override_settings(MELIPAYAMAK_BODY_ID=0):
+			with self.assertRaises(ImproperlyConfigured):
+				MeliPayamakSMSBackend().send_shared(self.phone, arg='سلام')
+
+	def test_delivery_status_posts_the_receipts_to_the_receive_address(self):
+		# The `receive/<method>` address is derived from the configured send
+		# address so the console key is never spelled out a second time.
+		post = self.mock_post(payload={'results': [''], 'resultsAsCode': [255]})
+
+		MeliPayamakSMSBackend().delivery_status([4915136563476801167])
+
+		post.assert_called_once_with(
+			'https://console.melipayamak.com/api/receive/status/test-console-key',
+			json={'recIds': [4915136563476801167]},
+			timeout=MeliPayamakSMSBackend.timeout,
+		)
+
+	def test_delivery_status_reports_what_the_send_side_concealed(self):
+		# `send/advanced` answers عملیات موفق for a message it has only
+		# queued; the refusal only appears here, which is the whole reason
+		# this method exists.
+		self.mock_post(payload={'results': ['ارسال نشده'], 'resultsAsCode': [-1]})
+
+		rows = MeliPayamakSMSBackend().delivery_status([4803588030106239568])
+
+		self.assertEqual(rows, [
+			{'rec_id': 4803588030106239568, 'code': -1, 'status': 'ارسال نشده'},
+		])
+
+	def test_delivery_status_keeps_receipts_lined_up_when_the_report_is_short(self):
+		# The carrier reports back per message and not always at once, so a
+		# short report must not shift the remaining receipts onto the wrong id.
+		self.mock_post(payload={'results': [''], 'resultsAsCode': [0]})
+
+		rows = MeliPayamakSMSBackend().delivery_status([111, 222])
+
+		self.assertEqual([row['rec_id'] for row in rows], [111, 222])
+		self.assertEqual(rows[0]['code'], 0)
+		self.assertIsNone(rows[1]['code'])
+		self.assertEqual(rows[1]['status'], '')
+
+	def test_delivery_status_without_an_address_is_a_configuration_error(self):
+		with override_settings(MELIPAYAMAK_ADVANCED_URL=''):
+			with self.assertRaises(ImproperlyConfigured):
+				MeliPayamakSMSBackend().delivery_status([1])
+
 	def test_the_console_key_never_reaches_an_error_message(self):
 		self.mock_post(side_effect=requests.ConnectionError(
 			'connection refused: /api/send/otp/test-console-key'

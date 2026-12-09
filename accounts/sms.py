@@ -1,4 +1,5 @@
 import logging
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from django.conf import settings
@@ -87,6 +88,24 @@ def _redact(text):
 	return text
 
 
+def _console_url(send_url, section, method):
+	"""Build `<section>/<method>` from a configured `send/<…>` address.
+
+	Every console endpoint shares one key, so the key is lifted out of
+	whichever send address is already configured rather than adding more
+	settings that could drift out of step with the others. The host is
+	taken from that address too, so a proxy or a renamed console keeps
+	working without a second edit.
+	"""
+	if not send_url:
+		return None
+	parts = urlsplit(send_url)
+	key = parts.path.rstrip('/').rsplit('/', 1)[-1]
+	if not key:
+		return None
+	return urlunsplit((parts.scheme, parts.netloc, f'/api/{section}/{method}/{key}', '', ''))
+
+
 class MeliPayamakSMSBackend:
 	"""Console REST API (console.melipayamak.com).
 
@@ -102,7 +121,10 @@ class MeliPayamakSMSBackend:
 	`send_text` posts to `send/advanced`, whose `to` must be a JSON array.
 	`send/simple` is deliberately not used: it answers HTTP 200 with
 	`{"status":"ارسال نشده"}` for a payload that validates perfectly, so a
-	success here means a non-empty `recIds` and nothing else.
+	success here means a non-empty `recIds` and nothing else — which is why
+	`send_text` returns those receipt ids: a receipt is the only handle on
+	a message once it has left, and without it there is no way to ask
+	`delivery_status` whether it ever arrived.
 
 	The HTTP status never means delivery. MeliPayamak returns 200 for a
 	refused send and 400 for an unknown key, so both are judged on the body.
@@ -123,8 +145,68 @@ class MeliPayamakSMSBackend:
 			'to': [phone],
 			'text': message,
 		})
-		if not data.get('recIds'):
+		rec_ids = data.get('recIds')
+		if not rec_ids:
 			raise MeliPayamakError(_describe(data))
+		return list(rec_ids)
+
+	def send_shared(self, phone, body_id=None, arg=''):
+		"""Send a pre-approved body template through `send/shared`.
+
+		`to` is a plain string here rather than a list, and the text lives
+		in the console as `bodyId` with `arg` filling its one placeholder.
+		The template is approved ahead of time, which is the reason this
+		route reaches numbers the free-text routes get filtered on.
+
+		`body_id` defaults to `MELIPAYAMAK_BODY_ID` so every caller shares
+		one configured template instead of carrying its own id; passing one
+		explicitly is only for probing a different body.
+		"""
+		body_id = body_id or settings.MELIPAYAMAK_BODY_ID
+		if not body_id:
+			raise ImproperlyConfigured(
+				'MeliPayamak body template is not configured: set MELIPAYAMAK_BODY_ID '
+				'in the environment.'
+			)
+		data = self._post(
+			_console_url(settings.MELIPAYAMAK_ADVANCED_URL, 'send', 'shared'),
+			{'bodyId': body_id, 'to': phone, 'args': [arg] if arg else []},
+		)
+		rec_ids = data.get('recIds')
+		if not rec_ids:
+			raise MeliPayamakError(_describe(data))
+		return list(rec_ids)
+
+	def delivery_status(self, rec_ids):
+		"""What the console says became of messages it already accepted.
+
+		A receipt from `send/advanced` only proves the gateway *queued* the
+		message, so this is the one call that can confirm delivery: a spend
+		that fails after acceptance — an exhausted balance, a refused sender
+		line — arrives here as `ارسال نشده` with code -1 while the send
+		still answered `عملیات موفق`. Code 0 means the carrier delivered it
+		and 255 means no report has come back yet.
+
+		Returns one `{'rec_id', 'code', 'status'}` per id asked for, in the
+		order asked, so a caller can line receipts up against its own list.
+		"""
+		rec_ids = [int(rec_id) for rec_id in rec_ids]
+		url = _console_url(settings.MELIPAYAMAK_ADVANCED_URL, 'receive', 'status')
+		if not url:
+			raise ImproperlyConfigured(
+				'MeliPayamak is not configured: set MELIPAYAMAK_ADVANCED_URL in the environment.'
+			)
+		data = self._post(url, {'recIds': rec_ids})
+		results = data.get('results') or []
+		codes = data.get('resultsAsCode') or []
+		return [
+			{
+				'rec_id': rec_id,
+				'code': codes[index] if index < len(codes) else None,
+				'status': results[index] if index < len(results) else '',
+			}
+			for index, rec_id in enumerate(rec_ids)
+		]
 
 	def _post(self, url, payload):
 		if not url:
