@@ -75,6 +75,12 @@ SMS_BACKEND = config(
 MELIPAYAMAK_OTP_URL = config('MELIPAYAMAK_OTP_URL', default='')
 MELIPAYAMAK_ADVANCED_URL = config('MELIPAYAMAK_ADVANCED_URL', default='')
 MELIPAYAMAK_SENDER = config('MELIPAYAMAK_SENDER', default='')
+# The body template behind send/shared: its wording is approved in the
+# console, so only the id travels through the environment and the text
+# itself never does. 0 means "not configured", which sends nothing and
+# makes the callers fall back to the free-text route instead of asking
+# the gateway for body 0.
+MELIPAYAMAK_BODY_ID = config('MELIPAYAMAK_BODY_ID', default=0, cast=int)
 PAYMENT_GATEWAY = config(
     'PAYMENT_GATEWAY',
     default='orders.gateways.mock.MockGateway',
