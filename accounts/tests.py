@@ -113,24 +113,19 @@ class AuthenticationFlowTests(TestCase):
 		COACH_SIGNUP_SMS_PHONES=['+98 912 000 0001', '۰۹۱۲۰۰۰۰۰۰۲'],
 		COACH_SIGNUP_SMS_BACKEND='accounts.sms.MeliPayamakSMSBackend',
 	)
-	def test_coach_signup_notifies_each_recipient_once_after_profile_completion(self):
+	def test_coach_signup_notifies_each_recipient_once_after_otp_verification(self):
 		with mock.patch.object(MeliPayamakSMSBackend, 'send_text', autospec=True) as send_text:
 			self.request_code(role='coach')
-			self.verify_latest_code()
 			send_text.assert_not_called()
-
-			url = reverse('phone_auth:complete_profile')
-			data = {
-				'name': 'مربی آزمایشی',
-				'city': 'کرج',
-				'role': 'coach',
-				'password': 'Safe-Training-Password-914!',
-				'password_confirm': 'Safe-Training-Password-914!',
-			}
 			with self.captureOnCommitCallbacks(execute=True):
-				self.assertRedirects(self.client.post(url, data), reverse('account'))
+				self.assertRedirects(self.verify_latest_code(), reverse('phone_auth:complete_profile'))
 				send_text.assert_not_called()
-				self.assertRedirects(self.client.post(url, data), reverse('account'))
+
+			self.client.logout()
+			cache.clear()
+			self.request_code(role='coach')
+			with self.captureOnCommitCallbacks(execute=True):
+				self.assertRedirects(self.verify_latest_code(), reverse('phone_auth:complete_profile'))
 
 			message = f'کاربر ( مربی) در وبسایت با شماره {self.phone} ثبت نام کرد'
 			self.assertEqual(send_text.call_args_list, [
