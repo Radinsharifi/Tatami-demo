@@ -68,6 +68,8 @@ SMS_BACKEND = config(
     'SMS_BACKEND',
     default='accounts.sms.ConsoleSMSBackend' if DEBUG else '',
 )
+COACH_SIGNUP_SMS_PHONES = config('COACH_SIGNUP_SMS_PHONES', default='', cast=Csv())
+COACH_SIGNUP_SMS_BACKEND = config('COACH_SIGNUP_SMS_BACKEND', default='')
 # MeliPayamak console REST API. Each method has its own address, copied from
 # console.melipayamak.com, whose last path segment is the console key — so the
 # key lives in the URL and never in code. MELIPAYAMAK_SENDER is the sender line

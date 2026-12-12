@@ -109,6 +109,35 @@ class AuthenticationFlowTests(TestCase):
 		user = get_user_model().objects.get(phone=self.phone)
 		self.assertEqual(user.role, get_user_model().Role.GYM)
 
+	@override_settings(
+		COACH_SIGNUP_SMS_PHONES=['+98 912 000 0001', '۰۹۱۲۰۰۰۰۰۰۲'],
+		COACH_SIGNUP_SMS_BACKEND='accounts.sms.MeliPayamakSMSBackend',
+	)
+	def test_coach_signup_notifies_each_recipient_once_after_profile_completion(self):
+		with mock.patch.object(MeliPayamakSMSBackend, 'send_text', autospec=True) as send_text:
+			self.request_code(role='coach')
+			self.verify_latest_code()
+			send_text.assert_not_called()
+
+			url = reverse('phone_auth:complete_profile')
+			data = {
+				'name': 'مربی آزمایشی',
+				'city': 'کرج',
+				'role': 'coach',
+				'password': 'Safe-Training-Password-914!',
+				'password_confirm': 'Safe-Training-Password-914!',
+			}
+			with self.captureOnCommitCallbacks(execute=True):
+				self.assertRedirects(self.client.post(url, data), reverse('account'))
+				send_text.assert_not_called()
+				self.assertRedirects(self.client.post(url, data), reverse('account'))
+
+			message = f'کاربر ( مربی) در وبسایت با شماره {self.phone} ثبت نام کرد'
+			self.assertEqual(send_text.call_args_list, [
+				mock.call(mock.ANY, '09120000001', message),
+				mock.call(mock.ANY, '09120000002', message),
+			])
+
 	def test_sms_login_keeps_any_declared_role(self):
 		response = self.client.get(reverse('phone_auth:sms_login'), {'role': 'gym'})
 

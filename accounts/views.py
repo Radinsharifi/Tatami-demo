@@ -2,6 +2,7 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.http import HttpResponseNotAllowed
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -185,10 +186,15 @@ def complete_profile(request):
 	if request.method == 'POST':
 		form = ProfileCompletionForm(request.POST)
 		if form.is_valid():
-			# Read the destination first: setting a new password below changes
-			# the session's auth hash, so re-login flushes the session.
+			# Claim completion before firing the profile_completed signal so two
+			# submissions cannot both send a signup notification.
+			with transaction.atomic():
+				pending = User.objects.filter(pk=request.user.pk, is_profile_complete=False)
+				if not pending.update(is_profile_complete=True):
+					return redirect('account')
+				form.save(request.user)
+			# Keep the destination before re-login flushes the session.
 			next_url = request.session.pop('otp_next', '')
-			form.save(request.user)
 			# The password just changed, so the hash stored when the OTP was
 			# verified no longer matches; log in again against the new one or
 			# the next request would silently log the user out.
