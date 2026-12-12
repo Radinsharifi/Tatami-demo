@@ -2,7 +2,6 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
 from django.http import HttpResponseNotAllowed
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -24,6 +23,7 @@ from .forms import (
 from .models import StudentProfile, User
 from .profile_completion import breakdown, missing, percent
 from .profile_facts import facts
+from .signals import notify_coach_signup
 from .sms import SMSDeliveryError
 
 
@@ -158,11 +158,13 @@ def verify_otp_view(request):
 		form = OTPVerifyForm(request.POST)
 		if form.is_valid():
 			try:
-				user, _ = verify_otp(phone, form.cleaned_data['code'], role)
+				user, created = verify_otp(phone, form.cleaned_data['code'], role)
 			except OTPInvalid:
 				form.add_error('code', 'کد نامعتبر یا منقضی شده است. دوباره درخواست کد کنید.')
 			else:
 				login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+				if created:
+					notify_coach_signup(user)
 				next_url = request.session.get('otp_next', '')
 				request.session.pop('otp_phone', None)
 				request.session.pop('otp_role', None)
@@ -186,15 +188,10 @@ def complete_profile(request):
 	if request.method == 'POST':
 		form = ProfileCompletionForm(request.POST)
 		if form.is_valid():
-			# Claim completion before firing the profile_completed signal so two
-			# submissions cannot both send a signup notification.
-			with transaction.atomic():
-				pending = User.objects.filter(pk=request.user.pk, is_profile_complete=False)
-				if not pending.update(is_profile_complete=True):
-					return redirect('account')
-				form.save(request.user)
-			# Keep the destination before re-login flushes the session.
+			# Read the destination first: setting a new password below changes
+			# the session's auth hash, so re-login flushes the session.
 			next_url = request.session.pop('otp_next', '')
+			form.save(request.user)
 			# The password just changed, so the hash stored when the OTP was
 			# verified no longer matches; log in again against the new one or
 			# the next request would silently log the user out.

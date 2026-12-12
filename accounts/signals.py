@@ -23,8 +23,7 @@ def create_coach_signup_lead(sender, instance, created, **kwargs):
 		SignupLead.objects.get_or_create(user=instance)
 
 
-@receiver(profile_completed, sender=User)
-def notify_coach_signup(sender, user, **kwargs):
+def notify_coach_signup(user):
 	if user.role != User.Role.COACH or not settings.COACH_SIGNUP_SMS_PHONES:
 		return
 
