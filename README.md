@@ -62,3 +62,11 @@ Members sign in at `/auth/login/` with a phone number and a five-digit code; the
 The product catalog JSON and local image mapping are not currently in the workspace, so the catalog is empty and no product data has been invented. The currency is Toman. `SHIPPING_FLAT_RATE` defaults to a placeholder 50,000 until the real flat price is confirmed. There is no real payment provider yet: `PAYMENT_GATEWAY` points at the mock, which refuses to run unless `PAYMENT_ALLOW_MOCK` is enabled. Coach revenue share and payouts, a gem spend surface (checkout does not discount with gems yet), club geo search, and online booking or direct payment for specialized-service requests (the flow only records the request and texts the provider) are not implemented. There is also no real SMS gateway: `SMS_BACKEND` is unset or points at the console/fake backend, so OTP codes and service-request notifications are logged instead of sent until a provider and key are configured.
 
 For frontend/backend route, form, template, and collaboration conventions, see [FRONTEND_BACKEND_HANDOFF.md](FRONTEND_BACKEND_HANDOFF.md).
+
+## Judo news
+
+The backend imports headlines and short summaries from the [Mehr Judo feed](https://www.mehrnews.com/rss?kw=%D8%AC%D9%88%D8%AF%D9%88), [JudoInside](https://judoinside.com/site/rss), and [British Judo](https://www.britishjudo.org.uk/feed/). Each item links to the original publisher.
+
+- Install the updated requirements, run `python manage.py migrate`, then run `python manage.py sync_judo_news`. Schedule the same command with the host's cron to refresh the module. Use `--region iran` or `--region world` to refresh one region.
+- Read news at `/news/api/?region=iran&page=1` or subscribe at `/news/rss.xml?region=world`. Omit `region` to include both. The JSON endpoint returns up to 20 items per page.
+- In Django Admin, clear «نمایش در سایت» to hide an item. Future syncs preserve that choice. Each sync attempts all selected feeds and exits with an error if any feed fails. Public endpoints read previously stored news during upstream outages.

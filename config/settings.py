@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     'club.apps.ClubConfig',
     'gems.apps.GemsConfig',
     'blog.apps.BlogConfig',
+    'judo_news',
     'core.apps.CoreConfig',
 ]
 

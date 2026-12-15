@@ -32,6 +32,7 @@ urlpatterns = [
     path('services/', include('providers.urls')),
     path('quizzes/', include('quiz.urls')),
     path('blog/', include('blog.urls')),
+    path('news/', include('judo_news.urls')),
     path('coach/', include('club.coach_urls')),
     path('coach/', include('coaches.coach_urls')),
     path('account/gems/', include('gems.urls')),
